@@ -156,7 +156,7 @@ rest, and a formatter that runs on save.
 | Rust                   | rustup's rust-analyzer, with clippy on save     | rustfmt                                 |
 | C, C++                 | clangd                                          | clang-format                            |
 | Shell                  | bashls, which runs shellcheck as you type       | shfmt                                   |
-| JSON, YAML, Dockerfile | jsonls, yamlls, dockerls                        | prettier, for JSON and YAML             |
+| JSON, YAML             | jsonls, yamlls                                  | prettier                                |
 
 A folder of loose files with no go.mod, pyproject.toml or the like still gets a
 working server: Go and Python files are rooted at their own folder.

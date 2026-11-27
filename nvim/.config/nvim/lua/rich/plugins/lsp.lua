@@ -8,15 +8,15 @@ return {
     -- Not on a server. bootstrap.sh's Linux half installs Neovim without node,
     -- go or rust, and there this spec could only complain: opening a YAML file
     -- stopped at a press-ENTER prompt saying yaml-language-server could not be
-    -- spawned, while Mason started an install of all thirteen servers and
-    -- reported a failure for each one that needs npm or go. So off the Mac it
-    -- loads only where there is an npm, which is what most of the thirteen are
-    -- installed with. The Mac is always in: a Mac with no npm is a fault, and
-    -- Mason failing out loud is how it shows. Where this is false lazy does
-    -- not install the plugin or the three below, and keeps their lines in
-    -- lazy-lock.json, which the server's nvim writes to as the Mac's does.
-    -- tests/linux-server.sh opens that YAML file on a fresh server, and puts
-    -- an npm on PATH to see the plugin come back.
+    -- spawned, while Mason started an install of all the servers below, then
+    -- thirteen, and reported a failure for each one that needs npm or go. So
+    -- off the Mac it loads only where there is an npm, which is what most of
+    -- them are installed with. The Mac is always in: a Mac with no npm is a
+    -- fault, and Mason failing out loud is how it shows. Where this is false
+    -- lazy does not install the plugin or the three below, and keeps their
+    -- lines in lazy-lock.json, which the server's nvim writes to as the Mac's
+    -- does. tests/linux-server.sh opens that YAML file on a fresh server, and
+    -- puts an npm on PATH to see the plugin come back.
     cond = function()
         return vim.fn.has("mac") == 1 or vim.fn.executable("npm") == 1
     end,
@@ -136,7 +136,6 @@ return {
                 "jsonls",
                 "clangd",
                 "yamlls",
-                "dockerls",
                 "bashls",
             },
         })
@@ -389,7 +388,6 @@ return {
             },
         }
 
-        vim.lsp.config.dockerls = { capabilities = capabilities }
         vim.lsp.config.bashls = { capabilities = capabilities }
 
         vim.lsp.enable({
@@ -405,7 +403,6 @@ return {
             "clangd",
             "gopls",
             "yamlls",
-            "dockerls",
             "bashls",
         })
     end,
