@@ -418,12 +418,14 @@ fi
 # automatic_enable is off (asserted below), so nothing but the enable list
 # starts one. Neither says so: the buffer just has no language server.
 # rust_analyzer may be on the enable side alone, because it comes from rustup,
-# not Mason.
+# not Mason. The list read is the one written in lsp.lua, which is the Mac's:
+# mason_can_install() there takes clangd and gopls out of it on a server, and
+# tests/linux-server.sh asks a server's nvim what is left.
 #
 # One vim.lsp.enable call, too: lua's last write wins, so a second one anywhere
 # in the config -- vim.lsp.enable(name, false) turns a server off -- would make
 # the list compared here not the whole story.
-lsp_installed="$(lsp_list '/ensure_installed = {/,/}/')"
+lsp_installed="$(lsp_list '/ensure_installed = mason_can_install({/,/})/')"
 lsp_enabled="$(lsp_list '/vim\.lsp\.enable({/,/})/')"
 lsp_calls="$(grep -rnE 'vim\.lsp\.enable\(' nvim/.config/nvim --include='*.lua' |
   grep -cvE '^[^:]*:[0-9]+:[[:space:]]*--')"

@@ -96,19 +96,23 @@ jobs:
     # stock image of one release, as root with no sudo installed, which is how
     # Debian hands a server over, or as a new user who has sudo.
     # tests/linux-server.sh runs bootstrap.sh there and checks the shell, tmux,
-    # git and Neovim it leaves behind.
+    # git and Neovim it leaves behind, Neovim's language servers and
+    # formatters among them.
     #
     # ubuntu:22.04 is the release bootstrap.sh refuses, its git being too old
     # for the git config here. The test checks the refusal instead: that it is
     # made for that reason, and that nothing is left half linked.
     #
-    # The two arm cells are for the files bootstrap.sh downloads, which are
-    # one per processor: Neovim, and the tree-sitter CLI in the older release
-    # Debian 12 needs and the newer one everything else gets. A wrong sha256
-    # for an arm file would otherwise first be seen on an arm server. runner is
-    # a list of one so that those two are cells of their own: an include that
-    # only added a key to an image and account already here would be folded
-    # into that cell, and take its x86 run away.
+    # The two arm cells are for what is one per processor. The files
+    # bootstrap.sh downloads: Neovim, Node, and the tree-sitter CLI in the
+    # older release Debian 12 needs and the newer one everything else gets. A
+    # wrong sha256 for an arm file would otherwise first be seen on an arm
+    # server. And the programs Mason downloads already built, which it has
+    # for arm or has not: it has no clangd for arm, which is why clangd is
+    # apt's, and the rest are only shown to be there by installing them.
+    # runner is a list of one so that those two are cells of their own: an
+    # include that only added a key to an image and account already here would
+    # be folded into that cell, and take its x86 run away.
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false

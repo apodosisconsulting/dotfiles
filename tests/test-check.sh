@@ -475,7 +475,7 @@ mutate "an unreadable confirm setting fails rather than passing vacuously" "asks
 # A server started and never installed: here it works, on a new machine it
 # never attaches. Only the ensure_installed copy of the name goes.
 mutate "a language server lsp.lua starts but Mason never installs is caught" "Mason installs every language server" \
-  sed -i '' '/ensure_installed = {/,/}/{/"eslint",/d;}' nvim/.config/nvim/lua/rich/plugins/lsp.lua
+  sed -i '' '/ensure_installed = mason_can_install({/,/})/{/"eslint",/d;}' nvim/.config/nvim/lua/rich/plugins/lsp.lua
 
 # The reverse: installed everywhere, and with automatic_enable off, never run.
 mutate "a language server Mason installs but lsp.lua never starts is caught" "Mason installs every language server" \
@@ -486,7 +486,7 @@ mutate "a second vim.lsp.enable call elsewhere in the lua config is caught" "Mas
   bash -c 'printf "\nvim.lsp.enable(\"cssls\", false)\n" >> nvim/.config/nvim/lua/rich/keymaps.lua'
 
 mutate "an unreadable server list fails rather than passing vacuously" "Mason installs every language server" \
-  sed -i '' 's/ensure_installed = {/ensure_installed_ = {/' nvim/.config/nvim/lua/rich/plugins/lsp.lua
+  sed -i '' 's/ensure_installed = mason_can_install({/ensure_installed_ = mason_can_install({/' nvim/.config/nvim/lua/rich/plugins/lsp.lua
 
 # The defect this exists for: the key left out, so mason-lspconfig's default
 # starts every server Mason has installed.

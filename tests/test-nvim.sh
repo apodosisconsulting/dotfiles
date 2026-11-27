@@ -600,6 +600,63 @@ else
 fi
 
 echo
+echo "== on the Mac, Mason is asked for every server lsp.lua lists =="
+# lsp.lua's mason_can_install() takes clangd, and gopls where there is no go,
+# out of what Mason is asked for, which is for the servers bootstrap.sh sets
+# up: Mason has no clangd to give an arm64 Linux, and builds gopls with go. The
+# Mac is let through whatever PATH holds, for the reason the section above
+# gives. So nvim is started with a PATH that has no go on it, and what
+# mason-lspconfig was handed has to be the list as lsp.lua writes it. GO=0 is
+# nvim's own word that it found none. Off a Mac, tests/linux-server.sh asks.
+if [ "$(uname)" = Darwin ]; then
+  mason_listed="$(sed -n '/ensure_installed = mason_can_install({/,/})/p' "$NVIM_CONFIG/lua/rich/plugins/lsp.lua" |
+    grep -vE '^[[:space:]]*--' | grep -oE '"[a-z_]+"' | tr -d '"' | LC_ALL=C sort -u | paste -sd, -)"
+  out="$(PATH="$CLIP_BIN:/usr/bin:/bin" XDG_STATE_HOME="$STATE" XDG_CACHE_HOME="$CACHE" \
+    "$(command -v nvim)" --headless "$SANDBOX/start.lua" \
+    -c 'lua local asked = vim.deepcopy(require("mason-lspconfig.settings").current.ensure_installed) table.sort(asked) print("MASON_ASKED=" .. table.concat(asked, ",") .. " GO=" .. vim.fn.executable("go"))' \
+    -c 'qa!' 2>&1)"
+  if [ -z "$mason_listed" ]; then
+    no "could not read lsp.lua's ensure_installed list — the comparison would be vacuous"
+  else
+    assert "with no go on PATH, Mason is still asked for all of them, gopls and clangd included" \
+      contains "$out" "MASON_ASKED=$mason_listed GO=0"
+  fi
+else
+  printf '  \033[33mSKIP\033[0m  not a Mac, where Mason is not asked for clangd, nor for gopls without a go\n'
+fi
+
+echo
+echo "== lua_ls never takes ~ for its root =="
+# The home package links a .stylua.toml into ~, and lspconfig counts one as the
+# mark of a Lua project, so every Lua file under ~ with no nearer mark was
+# rooted at ~. lua_ls refuses ~, at a press-ENTER prompt. lsp.lua's root_dir
+# for lua_ls drops a root that is ~, and this asks the running client: under a
+# stand-in for ~, so the real one is not written to, with the config and the
+# plugins still the real ones. A file in a project of the stand-in's is the
+# control: its .stylua.toml is still what roots it.
+if [ -x "$NVIM_DATA/mason/bin/lua-language-server" ]; then
+  fake_home="$TEST_TMP/home"
+  mkdir -p "$fake_home/notes" "$fake_home/project/lua"
+  : >"$fake_home/.stylua.toml"
+  : >"$fake_home/project/.stylua.toml"
+  printf 'return 1\n' >"$fake_home/notes/loose.lua"
+  printf 'return 1\n' >"$fake_home/project/lua/mod.lua"
+  lua_root() { # $1 = file
+    HOME="$fake_home" XDG_CONFIG_HOME="${NVIM_CONFIG%/nvim}" XDG_DATA_HOME="${NVIM_DATA%/nvim}" nv "$1" \
+      'lua vim.wait(20000, function() return #vim.lsp.get_clients({ bufnr = 0, name = "lua_ls" }) > 0 end, 100)' \
+      'lua local c = vim.lsp.get_clients({ bufnr = 0, name = "lua_ls" })[1] print("LUA_CLIENT=" .. tostring(c ~= nil) .. " LUA_ROOT=[" .. tostring(c and c.config.root_dir) .. "]")'
+  }
+  out="$(lua_root "$fake_home/notes/loose.lua")"
+  assert "a Lua file whose only mark is the .stylua.toml in ~ gets lua_ls with no root" \
+    contains "$out" "LUA_CLIENT=true LUA_ROOT=[nil]"
+  out="$(lua_root "$fake_home/project/lua/mod.lua")"
+  assert "...and one in a project with its own is rooted at the project" \
+    contains "$out" "/home/project]"
+else
+  printf '  \033[33mSKIP\033[0m  lua-language-server is not installed via mason\n'
+fi
+
+echo
 echo "== rust-analyzer is rustup's, not Mason's =="
 # Mason puts its bin dir first on nvim's PATH, so lsp.lua names rustup's proxy
 # by path; a bare "rust-analyzer" resolved to Mason's build wherever Mason had
