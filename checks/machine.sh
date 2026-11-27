@@ -115,13 +115,21 @@ done
 # in, not requirements — the script tests each with [[ -d ]] and skips what is
 # not there — so requiring them would fail on any machine that does not happen
 # to have all four.
+#
+# And a second: bootstrap.sh's functions named *_linux. They run only where
+# is_macos is false, on a Debian or Ubuntu server, and the paths in them are
+# that machine's: /usr/local/bin/nvim is where a server's Neovim is put, and
+# this Mac's is under Homebrew's prefix. tests/linux-server.sh is what looks
+# for those, on a server. Everything outside those functions is still judged
+# here.
 missing=0
 paths_seen=0
 while IFS= read -r f; do
   [ -f "$f" ] || continue
   # Quotes, backticks, commas and brackets become spaces so a path is a word:
   # \042 " \047 ' \140 ` — written as octal to keep this line readable.
-  body="$(sed -e 's/^[[:space:]]*#.*//' -e 's/^[[:space:]]*--.*//' -e '/SEARCH_DIRS=(/,/^)/d' "$f" 2>/dev/null |
+  body="$(sed -e 's/^[[:space:]]*#.*//' -e 's/^[[:space:]]*--.*//' -e '/SEARCH_DIRS=(/,/^)/d' \
+    -e '/^[a-z_]*_linux() {$/,/^}$/d' "$f" 2>/dev/null |
     grep -v -E 'PATH=|PATH "' | tr -s '\042\047\140,()' '     ')"
   while IFS= read -r p; do
     [ -n "$p" ] || continue

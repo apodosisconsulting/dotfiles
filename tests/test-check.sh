@@ -561,6 +561,17 @@ mutate_machine "a wezterm default_prog that is not on this machine is caught" "e
 mutate_machine "a pair of Homebrew paths where neither exists is still caught" "every path the configs hardcode" \
   bash -c 'printf "\nprobe=/opt/homebrew/bin/nope\nprobe2=/usr/local/bin/nope\n" >> zsh/.zshrc'
 
+# bootstrap.sh's *_linux functions name a server's paths, and the scan leaves
+# those functions out. Only them: a path anywhere else in bootstrap.sh is still
+# this machine's to have.
+mutate_machine "a path in bootstrap.sh's Mac half that does not exist is caught" "every path the configs hardcode" \
+  bash -c 'printf "\nmac_only() { [[ -e /Applications/DotfilesNotHere.app ]]; }\n" >> bootstrap.sh'
+
+# And it is that rule which leaves them out, not luck: judged like the rest,
+# the place a server keeps its Neovim is not on a Mac.
+mutate_machine "without the rule, the Linux functions' paths are judged against this machine" "every path the configs hardcode" \
+  sed -i '' 's/\*_linux() {/*_no_such_suffix() {/' checks/machine.sh
+
 mutate "a syntax error in wezterm.lua is caught" "every lua file parses" \
   bash -c 'printf "\nthis is not lua((\n" >> wezterm/.config/wezterm/wezterm.lua'
 
