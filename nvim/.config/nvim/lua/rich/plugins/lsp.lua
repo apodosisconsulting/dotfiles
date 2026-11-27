@@ -5,6 +5,21 @@
 return {
     "neovim/nvim-lspconfig",
     event = { "BufReadPre", "BufNewFile" },
+    -- Not on a server. bootstrap.sh's Linux half installs Neovim without node,
+    -- go or rust, and there this spec could only complain: opening a YAML file
+    -- stopped at a press-ENTER prompt saying yaml-language-server could not be
+    -- spawned, while Mason started an install of all thirteen servers and
+    -- reported a failure for each one that needs npm or go. So off the Mac it
+    -- loads only where there is an npm, which is what most of the thirteen are
+    -- installed with. The Mac is always in: a Mac with no npm is a fault, and
+    -- Mason failing out loud is how it shows. Where this is false lazy does
+    -- not install the plugin or the three below, and keeps their lines in
+    -- lazy-lock.json, which the server's nvim writes to as the Mac's does.
+    -- tests/linux-server.sh opens that YAML file on a fresh server, and puts
+    -- an npm on PATH to see the plugin come back.
+    cond = function()
+        return vim.fn.has("mac") == 1 or vim.fn.executable("npm") == 1
+    end,
     dependencies = {
         -- mason-org, not williamboman: both repos moved there and the old paths
         -- are now 301 redirects. Git follows them, so this is future-proofing
