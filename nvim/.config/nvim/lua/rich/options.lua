@@ -77,6 +77,30 @@ vim.opt.textwidth = 80
 -- checks/repo.sh reads this line, and rejects a later write that changes it.
 vim.opt.clipboard = "unnamedplus"
 
+-- Over ssh and outside tmux, on a machine with no pbcopy, there is nothing for
+-- that register to be. Inside tmux the provider is tmux, which passes a yank on
+-- to the terminal; outside it Neovim finds no clipboard tool, and its own
+-- OSC 52 provider stands down once 'clipboard' is set (:help clipboard-osc52).
+-- So on a server the first yank of a session said "clipboard: No provider" and
+-- stayed in this nvim. Named here, the provider copies by OSC 52, which sets
+-- the clipboard of the terminal at the other end of the ssh, and pastes what
+-- the unnamed register already holds: that is the last yank or delete, as
+-- ever. Its own paste asks the terminal for its clipboard and waits ten
+-- seconds for an answer many terminals never give, on every p. The terminal's
+-- paste key still pastes the terminal's clipboard. tests/linux-server.sh
+-- yanks and pastes in such an nvim.
+if vim.env.SSH_TTY and not vim.env.TMUX and vim.fn.executable("pbcopy") == 0 then
+    local osc52 = require("vim.ui.clipboard.osc52")
+    local function unnamed()
+        return { vim.fn.getreg("", 1, true), vim.fn.getregtype("") }
+    end
+    vim.g.clipboard = {
+        name = "OSC 52 out, the unnamed register back",
+        copy = { ["+"] = osc52.copy("+"), ["*"] = osc52.copy("*") },
+        paste = { ["+"] = unnamed, ["*"] = unnamed },
+    }
+end
+
 -- Scrolling: keep 12 lines visible above/below cursor
 vim.opt.scrolloff = 12
 
