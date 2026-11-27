@@ -141,17 +141,43 @@ return {
         })
 
         -- lua_ls: lazydev.nvim handles workspace library and vim globals,
-        -- so we only need root markers and checkThirdParty here
+        -- so we only need a root and checkThirdParty here.
+        --
+        -- The root is looked for here, in root_dir, and not left to
+        -- root_markers, so that it is never ~. The home package links a
+        -- .stylua.toml into ~, the formatter's settings for any project with
+        -- none of its own, and as a marker it made ~ the root of every Lua
+        -- file under ~ that had no nearer one. lua_ls will not load ~, and
+        -- said so at a press-ENTER prompt each time such a file was opened:
+        --   Your workspace is set to `/root`. Lua language server refused to
+        --   load this directory.
+        -- Such a file now gets lua_ls with no root, which is how it takes a
+        -- file on its own. root_markers is emptied, not left out, because
+        -- lspconfig's own list would take its place, and Neovim looks for
+        -- those itself when root_dir gives it nothing: it would find ~ again.
+        -- realpath on both sides, for the reason given at own_folder below.
+        -- tests/linux-server.sh opens such a file on a server, where ~ has
+        -- that .stylua.toml, and tests/test-nvim.sh asks lua_ls for its root
+        -- under a stand-in for ~.
+        local lua_markers = {
+            ".luarc.json",
+            ".luarc.jsonc",
+            ".luacheckrc",
+            ".stylua.toml",
+            "stylua.toml",
+            ".git",
+        }
         vim.lsp.config.lua_ls = {
             capabilities = capabilities,
-            root_markers = {
-                ".luarc.json",
-                ".luarc.jsonc",
-                ".luacheckrc",
-                ".stylua.toml",
-                "stylua.toml",
-                ".git",
-            },
+            root_markers = {},
+            root_dir = function(bufnr, on_dir)
+                local root = vim.fs.root(bufnr, lua_markers)
+                local home = vim.uv.fs_realpath(vim.fs.normalize("~"))
+                if root and vim.uv.fs_realpath(root) == home then
+                    root = nil
+                end
+                on_dir(root)
+            end,
             settings = {
                 Lua = {
                     workspace = { checkThirdParty = false },
