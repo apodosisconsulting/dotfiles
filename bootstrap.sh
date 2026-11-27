@@ -206,8 +206,8 @@ as_root() {
   fi
 }
 
-# The sha256 of every release file install_neovim_linux may fetch: the digest
-# its release page lists, and the one each file had when it was downloaded and
+# The sha256 of every release file the Linux half may fetch: the digest its
+# project lists for it, and the one each file had when it was downloaded and
 # run. A new release means a new line here. A file with no line is refused,
 # not fetched unchecked, and so is one whose contents have changed.
 release_sha256() { # $1 = project-version/file
@@ -218,6 +218,8 @@ release_sha256() { # $1 = project-version/file
     tree-sitter-0.27.2/tree-sitter-linux-arm64.gz) echo 34fcc5c4fa7bdd2058a2a45a03b6eb9a49b03a93b6d52ec750f99b1516d98d33 ;;
     tree-sitter-0.25.10/tree-sitter-linux-x64.gz) echo 8283ddba69253c698f6e987ba0e2f9285e079c8db4d36ebe1394b5bb3a0ebdfd ;;
     tree-sitter-0.25.10/tree-sitter-linux-arm64.gz) echo 07fbff8ae0eeb0d3e496e14fc1a30dcc730cc2c97d70e601e5357f2e51958af5 ;;
+    node-26.13.1/node-v26.13.1-linux-x64.tar.gz) echo 518674de2b621728a5e4486f5fb3b7d2900bb3cc4aa97969edaa463db99f9778 ;;
+    node-26.13.1/node-v26.13.1-linux-arm64.tar.gz) echo 80a330b35415382878df18d41afbd106ea89bfb3be0087d6608e289a14c5cc7d ;;
     *) return 1 ;;
   esac
 }
@@ -226,16 +228,21 @@ sha256_is() { # $1 = file, $2 = the sha256 it should have
   printf '%s  %s\n' "$2" "$1" | sha256sum -c --status -
 }
 
-# One file from a project's GitHub release page, checked against
-# release_sha256 before anything uses it. A file that does not match is
-# deleted, so nothing unchecked is left where a later step could run it.
+# One file of a project's release, checked against release_sha256 before
+# anything uses it. A file that does not match is deleted, so nothing
+# unchecked is left where a later step could run it. From the project's GitHub
+# release page, except Node, which publishes its builds on its own site.
 fetch_release() { # $1 = owner/project, $2 = version, $3 = file, $4 = where to put it
-  local sum
+  local sum url
   if ! sum="$(release_sha256 "${1##*/}-$2/$3")"; then
     warn "bootstrap.sh records no sha256 for $3 of ${1##*/} $2, so it was not downloaded"
     return 1
   fi
-  if ! curl --proto '=https' --tlsv1.2 -fsSL -o "$4" "https://github.com/$1/releases/download/v$2/$3"; then
+  case "$1" in
+    nodejs/node) url="https://nodejs.org/dist/v$2/$3" ;;
+    *) url="https://github.com/$1/releases/download/v$2/$3" ;;
+  esac
+  if ! curl --proto '=https' --tlsv1.2 -fsSL -o "$4" "$url"; then
     warn "Could not download $3 of ${1##*/} $2"
     return 1
   fi
@@ -365,15 +372,136 @@ prime_neovim_linux() {
   fi
 }
 
+install_node_linux() {
+  # A Node for Neovim's language servers, most of which are npm packages that
+  # run on it, as prettier is. Not apt's: that is Node 18 on Debian 12 and
+  # Ubuntu 24.04 and Node 20 on Debian 13, both past the date Node's own
+  # project supports them to, and apt's nodejs and npm came to 756 MB on
+  # Debian 13. So the release named here, from nodejs.org, checked by
+  # fetch_release like Neovim.
+  #
+  # Unpacked into /opt/nvim-node and linked nowhere. A node in /usr/local/bin
+  # would come before apt's on the PATH of every service and shell on the
+  # machine, and a site that runs on this server's own node would be on this
+  # one after its next restart, for the sake of an editor. lsp.lua puts
+  # /opt/nvim-node/bin last on nvim's PATH instead, so it is only what nvim
+  # falls back to. The directory is named for whose it is, because this
+  # replaces whatever is in it: a Node someone put in /opt/node is not
+  # touched. Already there at that version is left alone.
+  #
+  # Returns 1 when it could not be installed; install_linux carries on, and
+  # lsp.lua leaves the language servers out of an nvim that finds no npm.
+  local node_version=26.13.1 arch tmp
+  case "$(uname -m)" in
+    x86_64) arch=x64 ;;
+    aarch64) arch=arm64 ;;
+    *)
+      warn "bootstrap.sh names no Node build for $(uname -m)"
+      return 1
+      ;;
+  esac
+  [[ "$(/opt/nvim-node/bin/node --version 2>/dev/null)" != "v$node_version" ]] || return 0
+
+  log "Installing Node $node_version for Neovim's language servers"
+  tmp="$(mktemp -d)" || return 1
+  if ! {
+    fetch_release nodejs/node "$node_version" "node-v$node_version-linux-$arch.tar.gz" "$tmp/node.tar.gz" &&
+      as_root rm -rf /opt/nvim-node &&
+      as_root install -d -m 755 /opt/nvim-node &&
+      as_root tar -xzf "$tmp/node.tar.gz" -C /opt/nvim-node --strip-components=1 --no-same-owner
+  }; then
+    rm -rf "$tmp"
+    return 1
+  fi
+  rm -rf "$tmp"
+}
+
+install_language_servers_linux() {
+  # On the Mac the language servers arrive the first time nvim is started:
+  # mason-lspconfig installs what lsp.lua's ensure_installed lists, and
+  # Homebrew has already installed the formatters. Here both are done now,
+  # through Mason, so the first nvim on the server has them. mason-lspconfig
+  # installs nothing in an nvim with no terminal, so this asks it for the list
+  # lsp.lua gave it, which is that file's list for this machine, turns each
+  # name into Mason's name for the package, and hands what is missing to
+  # :MasonInstall, which in an nvim with no terminal waits until all of it is
+  # done.
+  #
+  # The second list is what lsp.lua does not name. conform.lua formats on
+  # save with prettier, stylua, shfmt and black, and where one is missing it
+  # falls back to the language server, which lays a file out differently: a
+  # file saved on the server would no longer be formatted as the Mac formats
+  # it. shellcheck is what bash-language-server reports findings with. Mason's
+  # bin directory is on nvim's PATH and no shell's, so these are the editor's.
+  # Not here: clang-format, which is apt's, and goimports and rustfmt, which
+  # come with Go and Rust, and a server is given neither.
+  #
+  # Then what is still missing, because that is the only report worth having:
+  # a second run installs only that.
+  local tools="prettier stylua shfmt black shellcheck"
+  local script out first left
+  script="$(mktemp)"
+  out="$(mktemp)"
+  cat >"$script" <<'LUA'
+require("lazy").load({ plugins = { "nvim-lspconfig" } })
+local registry = require("mason-registry")
+registry.refresh()
+local package_of = require("mason-lspconfig").get_mappings().lspconfig_to_package
+local missing = {}
+local function want(name)
+    if not registry.is_installed(name) then
+        missing[#missing + 1] = name
+    end
+end
+for _, server in ipairs(require("mason-lspconfig.settings").current.ensure_installed) do
+    want(package_of[server] or server)
+end
+for name in vim.gsplit(vim.env.MASON_TOOLS, " ", { trimempty = true }) do
+    want(name)
+end
+io.stdout:write("MISSING " .. table.concat(missing, " ") .. "\n")
+if #missing > 0 and vim.env.MASON_INSTALL then
+    vim.cmd("MasonInstall " .. table.concat(missing, " "))
+end
+LUA
+  # Prints the packages Mason does not have, on one line; fails when nvim
+  # could not say. timeout and no stdin, as in prime_neovim_linux.
+  mason_missing() {
+    local said
+    said="$(MASON_TOOLS="$tools" timeout 300 nvim --headless -c "luafile $script" -c 'qa!' </dev/null 2>>"$out" |
+      grep '^MISSING')" || return 1
+    said="${said#MISSING}"
+    printf '%s' "${said# }"
+  }
+
+  if ! first="$(mason_missing)"; then
+    warn "Could not ask Mason which language servers are installed. What nvim said is in $out"
+    rm -f "$script"
+    return 1
+  fi
+  if [[ -n "$first" ]]; then
+    log "Installing language servers and formatters: $first"
+    MASON_TOOLS="$tools" MASON_INSTALL=1 timeout 1800 nvim --headless -c "luafile $script" -c 'qa!' \
+      </dev/null >>"$out" 2>&1 || true
+    if ! left="$(mason_missing)" || [[ -n "$left" ]]; then
+      warn "Mason did not install: ${left:-(nvim could not say)}. What it said is in $out, and :MasonLog in nvim has more"
+      rm -f "$script"
+      return 1
+    fi
+  fi
+  rm -f "$script" "$out"
+}
+
 install_linux() {
   # What a hosting server gets: zsh, tmux, git and Neovim, each set up as on
-  # the Mac. Everything but Neovim comes from apt; install_neovim_linux says
-  # where that comes from and why. No language servers, formatters or the
-  # toolchains behind them (node, go, rust), which is most of what the Mac
-  # installs: lsp.lua keeps the language-server plugins out of a machine with
-  # no npm. No tmux plugins, and no git hooks. Debian and Ubuntu, because every
-  # package name and path below is theirs. tests/linux-server.sh runs this on a
-  # fresh one of each and checks what it built; CI does that on every push.
+  # the Mac, Neovim with its language servers and formatters. apt supplies
+  # everything but Neovim, Node and what Mason installs; the three functions
+  # above say where those come from and why. No Go and no Rust, so no gopls,
+  # rust-analyzer, goimports or rustfmt until a server is given one: lsp.lua
+  # says how each then arrives. No tmux plugins, and no git hooks. Debian and
+  # Ubuntu, because every package name and path below is theirs.
+  # tests/linux-server.sh runs this on a fresh one of each and checks what it
+  # built; CI does that on every push.
   command -v apt-get >/dev/null 2>&1 ||
     die "On Linux this script supports Debian and Ubuntu only: there is no apt-get here."
   [[ $EUID -eq 0 ]] || need_cmd sudo
@@ -383,12 +511,17 @@ install_linux() {
   # fetches it and, with tar, every parser's source; gcc, libc6-dev and make
   # compile the parsers and telescope's fzf sorter on the machine, there being
   # no builds of either to download; ripgrep is what telescope lists and
-  # searches files with. The lock timeout is for a server in its first
-  # minutes, when unattended-upgrades holds dpkg's lock: apt-get then waits
-  # for it instead of failing at once.
+  # searches files with. The third is the language servers': clangd is one,
+  # from apt because Mason has no build of it for Linux on arm64, and
+  # clang-format, which conform.lua formats C with, is the same library again;
+  # unzip is what Mason unpacks stylua with, and python3-venv what it installs
+  # black into, python3 coming with it where the image had none. The lock
+  # timeout is for a server in its first minutes, when unattended-upgrades
+  # holds dpkg's lock: apt-get then waits for it instead of failing at once.
   local pkgs=(
     zsh tmux git stow fzf locales zsh-autosuggestions zsh-syntax-highlighting
     curl ca-certificates gcc libc6-dev make ripgrep
+    clangd clang-format unzip python3-venv
   )
   log "Installing packages: ${pkgs[*]}"
   as_root apt-get update
@@ -429,22 +562,32 @@ install_linux() {
       warn "Could not generate $lang (is it listed in /etc/locale.gen?)"
   fi
 
-  # Not fatal where it fails. The rest of this is worth having without it,
-  # .zshrc falls back to vi where there is no nvim, and a second run tries
-  # again; but the run then ends in an error, below, not in OK.
-  local neovim=installed
+  # Not fatal where either fails. The rest of this is worth having without
+  # it, .zshrc falls back to vi where there is no nvim, lsp.lua leaves the
+  # language servers out where there is no npm, and a second run tries again;
+  # but the run then ends in an error, below, not in OK.
+  local neovim=installed servers=installed
   install_neovim_linux || neovim=missing
+  install_node_linux || servers=missing
 
-  # Four packages, not the Mac's seven. wezterm configures a program that is
-  # not installed here, and starship and home (the formatter configs)
-  # likewise. The same mkdir as stow_packages, for the same reason: without it
-  # stow folds the whole of .local into one link into this repo.
-  log "Stowing zsh, tmux, git and nvim"
+  # Five packages, not the Mac's seven: wezterm and starship configure
+  # programs that are not installed here. home is the formatters' settings,
+  # ~/.prettierrc and ~/.stylua.toml among them, without which prettier and
+  # stylua format to their own defaults and not to this repo's. The same mkdir
+  # as stow_packages, for the same reason: without it stow folds the whole of
+  # .local into one link into this repo.
+  log "Stowing zsh, tmux, git, nvim and home"
   mkdir -p "$HOME/.local/bin" "$HOME/.config"
   cd "$DOTFILES_DIR"
-  stow -R -t "$HOME" zsh tmux git nvim
+  stow -R -t "$HOME" zsh tmux git nvim home
 
-  [[ $neovim == missing ]] || prime_neovim_linux
+  # Node first, above: with an npm to find, lsp.lua lets the language-server
+  # plugins in, and the restore in prime_neovim_linux installs them with the
+  # rest.
+  if [[ $neovim == installed ]]; then
+    prime_neovim_linux
+    [[ $servers == missing ]] || install_language_servers_linux || servers=missing
+  fi
 
   # The login shell of whoever ran this. Through as_root, because chsh run by
   # root asks for no password and the first user of a cloud image often has
@@ -459,6 +602,8 @@ install_linux() {
 
   [[ $neovim == installed ]] ||
     die "zsh, tmux and git are set up, and Neovim is not: what failed is above. Run this again to retry it."
+  [[ $servers == installed ]] ||
+    die "zsh, tmux, git and Neovim are set up, and not all of Neovim's language servers and formatters: what failed is above. Run this again to retry it."
   log "OK: zsh, tmux, git and Neovim are set up. Log in again, or run: exec zsh -l"
 }
 

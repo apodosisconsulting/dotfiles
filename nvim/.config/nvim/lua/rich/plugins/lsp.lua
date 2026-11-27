@@ -2,21 +2,35 @@
 -- Uses Neovim 0.11+ native vim.lsp.config API.
 -- Mason auto-installs language servers; cmp-nvim-lsp advertises completion
 -- capabilities so servers send richer results.
+
+-- A server set up by bootstrap.sh has a Node of the editor's own, in
+-- /opt/nvim-node, which is what most of these language servers, and Mason's
+-- npm, run on. It is on nobody's PATH, so that installing an editor never
+-- changes which node a site on that server runs on; here it goes on nvim's,
+-- and last, so a node the machine has of its own is still the one used, as it
+-- is on the Mac. Before the spec below, because its cond looks for npm. The
+-- Mac has no such directory, and nothing happens there.
+local server_node = "/opt/nvim-node/bin"
+if vim.fn.isdirectory(server_node) == 1 and not vim.env.PATH:find(server_node, 1, true) then
+    vim.env.PATH = vim.env.PATH .. ":" .. server_node
+end
+
 return {
     "neovim/nvim-lspconfig",
     event = { "BufReadPre", "BufNewFile" },
-    -- Not on a server. bootstrap.sh's Linux half installs Neovim without node,
-    -- go or rust, and there this spec could only complain: opening a YAML file
-    -- stopped at a press-ENTER prompt saying yaml-language-server could not be
-    -- spawned, while Mason started an install of all the servers below, then
-    -- thirteen, and reported a failure for each one that needs npm or go. So
-    -- off the Mac it loads only where there is an npm, which is what most of
-    -- them are installed with. The Mac is always in: a Mac with no npm is a
-    -- fault, and Mason failing out loud is how it shows. Where this is false
-    -- lazy does not install the plugin or the three below, and keeps their
-    -- lines in lazy-lock.json, which the server's nvim writes to as the Mac's
-    -- does. tests/linux-server.sh opens that YAML file on a fresh server, and
-    -- puts an npm on PATH to see the plugin come back.
+    -- Not where there is no npm. Nine of the servers below are npm packages
+    -- and run on node, and without either this spec could only complain: on a
+    -- Debian 13 server with neither, opening a YAML file stopped at a
+    -- press-ENTER prompt saying yaml-language-server could not be spawned,
+    -- while Mason started an install of every server and reported a failure
+    -- for each one that needs npm. bootstrap.sh's Linux half installs a Node,
+    -- so this is for the server where that download failed: nvim there is
+    -- quiet, without language servers, until the script is run again. The Mac
+    -- is always in: a Mac with no npm is a fault, and Mason failing out loud
+    -- is how it shows. Where this is false lazy does not install the plugin
+    -- or the three below, and keeps their lines in lazy-lock.json, which the
+    -- server's nvim writes to as the Mac's does. tests/linux-server.sh opens
+    -- that YAML file on a server whose Node has been taken away.
     cond = function()
         return vim.fn.has("mac") == 1 or vim.fn.executable("npm") == 1
     end,
@@ -122,9 +136,37 @@ return {
         -- of the enable list still enabled cssls, because Mason had css-lsp;
         -- with this off, it did not. Off also skips the config overrides
         -- mason-lspconfig ships for some servers, none of them one used here.
+        --
+        -- Off the Mac, Mason is not asked for two of them. What it cannot
+        -- install it reports at a press-ENTER prompt, every time nvim starts
+        -- (measured on a Debian 13 server on arm64, with node and no go):
+        --   clangd, because Mason has no build of it for Linux on arm64
+        --     ("The current platform is unsupported"). bootstrap.sh's Linux
+        --     half installs apt's on either processor, and that is the
+        --     clangd nvim finds on PATH.
+        --   gopls, unless there is a go: Mason builds it with `go install`,
+        --     and bootstrap.sh gives a server no Go. Putting Go on one is
+        --     all it takes, and the next nvim installs gopls.
+        -- Both stay in the enable list, and so does rust_analyzer where there
+        -- is no rustup: each has a plain command for its cmd, and Neovim
+        -- leaves a server whose command is not there unstarted and says
+        -- nothing. tests/linux-server.sh opens a Go, a Rust and a C file on a
+        -- new server, and asks for this list with a go on PATH and without;
+        -- tests/test-nvim.sh asks for it on the Mac with no go.
+        local function mason_can_install(servers)
+            if vim.fn.has("mac") == 1 then
+                return servers
+            end
+            return vim.tbl_filter(function(server)
+                if server == "clangd" then
+                    return false
+                end
+                return server ~= "gopls" or vim.fn.executable("go") == 1
+            end, servers)
+        end
         require("mason-lspconfig").setup({
             automatic_enable = false,
-            ensure_installed = {
+            ensure_installed = mason_can_install({
                 "gopls",
                 "lua_ls",
                 "pyright",
@@ -137,7 +179,7 @@ return {
                 "clangd",
                 "yamlls",
                 "bashls",
-            },
+            }),
         })
 
         -- lua_ls: lazydev.nvim handles workspace library and vim globals,

@@ -2,13 +2,15 @@
 # What ./bootstrap.sh builds on a new Debian or Ubuntu server, checked on one.
 #
 # Not a test-*.sh suite, so tests/run.sh, the hooks and `make test` never run
-# it. It installs packages and a Neovim, generates a locale, changes a login
-# shell and, with --as-user, creates an account, which is only acceptable on a
-# machine that is thrown away afterwards: it refuses to start anywhere but a
-# container. It needs the network: apt's archive, and GitHub for Neovim, the
-# tree-sitter CLI, every plugin and every parser's source. CI runs
-# it in one per release and account (.github/workflows/ci.yml). By hand, from
-# the repo root, with any docker:
+# it. It installs packages, a Neovim and a Node, generates a locale, changes a
+# login shell and, with --as-user, creates an account, which is only
+# acceptable on a machine that is thrown away afterwards: it refuses to start
+# anywhere but a container. It needs the network: apt's archive; GitHub for Neovim, the
+# tree-sitter CLI, every plugin and every parser's source; nodejs.org for
+# Node; and for each language server and formatter wherever Mason fetches it
+# from, which is npm's registry, GitHub or PyPI. CI runs it in one per release
+# and account (.github/workflows/ci.yml). By hand, from the repo root, with
+# any docker:
 #
 #   tar -cf - . | docker run -i --rm debian:13 bash -c \
 #     'mkdir /src && tar -xf - -C /src && bash /src/tests/linux-server.sh'
@@ -66,6 +68,11 @@ log="$TEST_TMP/bootstrap.log"
 # Follows no link, so a dangling one still counts as there.
 exists() { [ -e "$1" ] || [ -L "$1" ]; }
 
+# Either account can: one is root, the other has sudo and no password to give.
+as_root() {
+  if [ "$EUID" -eq 0 ]; then "$@"; else sudo "$@"; fi
+}
+
 if exists "$HOME/.zshrc"; then
   echo "tests/linux-server.sh: $HOME/.zshrc already exists, so this is not a fresh machine" >&2
   exit 1
@@ -75,7 +82,7 @@ fi
 # image does not. apt's fzf keeps its zsh scripts there and .zshrc sources
 # them, so the rule goes before anything is installed.
 if [ -f /etc/dpkg/dpkg.cfg.d/excludes ]; then
-  if [ "$EUID" -eq 0 ]; then rm /etc/dpkg/dpkg.cfg.d/excludes; else sudo rm /etc/dpkg/dpkg.cfg.d/excludes; fi
+  as_root rm /etc/dpkg/dpkg.cfg.d/excludes
 fi
 
 # Where the README's one command clones it.
@@ -114,7 +121,7 @@ fi
 [ "$rc" -eq 0 ] || tail -n 40 "$log"
 assert "bootstrap.sh exits 0" [ "$rc" -eq 0 ]
 # Every warning it has is something left undone: a download that failed, a
-# plugin not installed, a parser not built.
+# parser not built, a language server Mason could not install.
 grep '^WARN:' "$log" | sed 's/^/    /'
 refute "and warns about nothing" grep -q '^WARN:' "$log"
 
@@ -131,6 +138,15 @@ refute "$HOME/.local is not one link into the repo" [ -L "$HOME/.local" ]
 refute "nor is $HOME/.config" [ -L "$HOME/.config" ]
 assert "and nvim's config directory" \
   [ "$(readlink -f "$HOME/.config/nvim")" = "$repo/nvim/.config/nvim" ]
+# The home package: what prettier, stylua and clang-format are told. Each looks
+# for its file from the one being formatted upwards, so ~ covers what is under it.
+home_linked() {
+  local f
+  for f in .prettierrc .stylua.toml .clang-format; do
+    [ "$(readlink -f "$HOME/$f")" = "$repo/home/$f" ] || return 1
+  done
+}
+assert "and the formatters' settings, in ~" home_linked
 refute "the wezterm package is not stowed" exists "$HOME/.config/wezterm"
 assert "zsh is $me's login shell" \
   [ "$(getent passwd "$me" | cut -d: -f7)" = "$(command -v zsh)" ]
@@ -239,6 +255,7 @@ echo "== Neovim =="
 # headless run, and CI with it, until the job's own timeout.
 nvh() { timeout 120 nvim --headless "$@" 2>&1; }
 data="$HOME/.local/share/nvim"
+mason_packages="$data/mason/packages"
 nvim_pin="$(sed -n 's/^  local nvim_version=\([0-9.]*\) .*/\1/p' "$repo/bootstrap.sh")"
 assert "nvim is the release bootstrap.sh names ($nvim_pin)" \
   [ "$(nvim --version | awk 'NR == 1 { print $2 }')" = "v$nvim_pin" ]
@@ -251,9 +268,9 @@ assert "the tree-sitter CLI runs on this release's $(getconf GNU_LIBC_VERSION)" 
 # Every plugin lazy runs on this machine, at the commit the lock file pinned
 # for it before bootstrap.sh ran: what the Mac runs. The copy, because an nvim
 # that moved the plugins on would have rewritten the file to match. Asked of
-# lazy, because the lock file also pins the language-server plugins, which
-# lsp.lua keeps off a server. A plugin the lock file does not know is adrift
-# too.
+# lazy, because lsp.lua's cond is what decides whether the four
+# language-server plugins are among them. A plugin the lock file does not know
+# is adrift too.
 adrift=""
 running=0
 while read -r tag name dir; do
@@ -291,47 +308,94 @@ out="$(nvh -c 'lua require("lazy").load({ plugins = { "telescope.nvim" } }) io.s
 [ "$out" = "FZF=true" ] || printf '%s\n' "$out" | sed 's/^/    /'
 assert "telescope loads, with the fzf sorter that was compiled here" [ "$out" = "FZF=true" ]
 
-# No language servers on a server: lsp.lua keeps that plugin, and Mason with
-# it, out of a machine with no npm. Without that, opening this file is a
-# complaint about yaml-language-server; the last section of this file shows it.
+# The language-server plugin is in: bootstrap.sh installed a Node, so lsp.lua's
+# cond finds an npm. Opening a file is what loads it, and the whole of what
+# nvim prints then is the answer asked for; the last section of this file
+# takes the Node away and shows what the cond is for.
 lsp_state='lua local p = require("lazy.core.config").plugins["nvim-lspconfig"] io.stdout:write("LSP=" .. ((p and p._.loaded) and "loaded" or "out") .. "\n")'
 out="$(nvh "$TEST_TMP/compose.yaml" -c "$lsp_state" -c 'qa!')"
-[ "$out" = "LSP=out" ] || printf '%s\n' "$out" | sed 's/^/    /'
-assert "opening a YAML file loads no language-server plugin, and says nothing" [ "$out" = "LSP=out" ]
+[ "$out" = "LSP=loaded" ] || printf '%s\n' "$out" | sed 's/^/    /'
+assert "opening a YAML file loads the language-server plugin, and says nothing" [ "$out" = "LSP=loaded" ]
 
 # And as it is used: in a tmux pane, with a terminal. An error there is a
-# press-ENTER prompt, at which the probe never runs and so never writes. Three
-# seconds in, so that whatever complains about opening a file has.
+# press-ENTER prompt, at which the probe never runs and so never writes. Not
+# before three seconds, so that whatever complains about opening a file has;
+# then as soon as the server named in PROBE_WANT has answered, where one is.
+# With a terminal is also the only way Mason installs what lsp.lua's list
+# says is missing, so a list that asked for a server Mason cannot install
+# here would be a failure reported in :messages, at that prompt.
 cat >"$TEST_TMP/probe.lua" <<'PROBE'
-vim.defer_fn(function()
+local want = vim.env.PROBE_WANT or ""
+local polls, done = 0, false
+local timer = vim.uv.new_timer()
+timer:start(3000, 500, vim.schedule_wrap(function()
   local buf = vim.api.nvim_get_current_buf()
+  local wanted = want ~= "" and vim.lsp.get_clients({ bufnr = buf, name = want })[1]
+  polls = polls + 1
+  if done or not (want == "" or (wanted and wanted.initialized) or polls > 40) then
+    return
+  end
+  done = true
+  timer:stop()
   vim.cmd("normal! yy")
   local said = vim.api.nvim_exec2("messages", { output = true }).output
+  local names = {}
+  for _, client in ipairs(vim.lsp.get_clients({ bufnr = buf })) do
+    names[#names + 1] = client.name
+  end
+  table.sort(names)
   vim.fn.writefile({
     "messages=[" .. said:gsub("\n", " | ") .. "]",
     "highlighter=" .. tostring(vim.treesitter.highlighter.active[buf] ~= nil),
-    "clients=" .. #vim.lsp.get_clients(),
+    "clients=[" .. table.concat(names, ",") .. "]",
   }, vim.env.PROBE_OUT)
   vim.cmd("qa!")
-end, 3000)
+end))
 PROBE
-t new-window "PROBE_OUT=$TEST_TMP/probe.out nvim -S $TEST_TMP/probe.lua $TEST_TMP/compose.yaml"
-if ! wait_until 30 test -s "$TEST_TMP/probe.out"; then
-  echo "    the pane, 30 seconds in:"
-  t capture-pane -p | grep -v '^~*$' | cut -c1-150 | sed 's/^/      /'
-fi
-probe="$(cat "$TEST_TMP/probe.out" 2>/dev/null)"
+in_pane() { # $1 = file, $2 = the language server to wait for, if any. Prints what the probe wrote, as one line.
+  rm -f "$TEST_TMP/probe.out"
+  t new-window "PROBE_OUT=$TEST_TMP/probe.out PROBE_WANT=${2:-} nvim -S $TEST_TMP/probe.lua $1"
+  if ! wait_until 40 test -s "$TEST_TMP/probe.out"; then
+    {
+      echo "    the pane, 40 seconds in:"
+      t capture-pane -p | grep -v '^~*$' | cut -c1-150 | sed 's/^/      /'
+    } >&2
+    t kill-window
+  fi
+  paste -sd' ' "$TEST_TMP/probe.out" 2>/dev/null
+}
+probe="$(in_pane "$TEST_TMP/compose.yaml" yamlls)"
 assert "in a tmux pane nvim opens the file and stops at no prompt" [ -n "$probe" ]
 assert "with nothing in :messages" contains "$probe" "messages=[]"
 assert "the file is highlighted by its treesitter parser" contains "$probe" "highlighter=true"
-assert "no language server is running" contains "$probe" "clients=0"
+assert "and yaml-language-server is attached to it" contains "$probe" "clients=[yamlls]"
 # clipboard=unnamedplus, and inside tmux nvim's clipboard is tmux: a yank is
 # handed to load-buffer -w. With a client attached tmux then writes it to the
 # terminal as OSC 52, which was watched once on Debian 12 and 13 and is not
-# repeated here: no client is attached, and the stock images have no python
-# to attach one with.
+# repeated here: no client is attached.
 yanked() { [ "$(t show-buffer 2>/dev/null)" = "services:" ]; }
 assert "a yank in nvim reaches tmux's buffer" wait_until 5 yanked
+
+# A Lua file under ~ with no project around it. ~ has a .stylua.toml now, the
+# home package's, which lspconfig counts as the mark of a project: lua_ls was
+# given ~ for a root, refused it, and said so at a prompt. lsp.lua's root_dir
+# for lua_ls is what leaves ~ out.
+mkdir -p "$HOME/loose"
+printf 'return 1\n' >"$HOME/loose/mod.lua"
+probe="$(in_pane "$HOME/loose/mod.lua" lua_ls)"
+assert "a Lua file under ~, in no project, opens at no prompt either" [ -n "$probe" ]
+assert "with lua_ls attached and nothing said" contains "$probe" "messages=[] highlighter=true clients=[lua_ls]"
+
+# Go and Rust have a language server on the Mac and none here, a server being
+# given neither toolchain. Both are still in lsp.lua's enable list, so what is
+# asked is that nvim leaves each unstarted without a word.
+printf 'package main\n\nfunc main() {}\n' >"$TEST_TMP/main.go"
+printf 'fn main() {}\n' >"$TEST_TMP/main.rs"
+probe="$(in_pane "$TEST_TMP/main.go")"
+assert "a Go file opens with nothing said and no language server, there being no Go" \
+  contains "$probe" "messages=[] highlighter=true clients=[]"
+probe="$(in_pane "$TEST_TMP/main.rs")"
+assert "and a Rust file likewise" contains "$probe" "messages=[] highlighter=true clients=[]"
 cmp -s "$lock" "$lock_before" || diff "$lock_before" "$lock" | head -n 12 | sed 's/^/    /'
 assert "none of this changed lazy-lock.json" cmp -s "$lock" "$lock_before"
 
@@ -382,6 +446,160 @@ assert "the control ran: the same yank and paste, not over ssh" \
 refute "and wrote no OSC 52" grep -qaF "$osc52" "$TEST_TMP/terminal.console"
 
 echo
+echo "== language servers and formatters =="
+# The Node they run on is the editor's own, and nobody else's: in
+# /opt/nvim-node, at the version bootstrap.sh names, and on no PATH but nvim's.
+# A node in /usr/local/bin would be the one every service on the machine
+# started.
+node_pin="$(sed -n 's/^  local node_version=\([0-9.]*\) .*/\1/p' "$repo/bootstrap.sh")"
+assert "Node is the release bootstrap.sh names ($node_pin)" \
+  [ "$(/opt/nvim-node/bin/node --version 2>/dev/null)" = "v$node_pin" ]
+assert "its files are root's too" [ "$(stat -c %U:%G /opt/nvim-node/bin/node)" = root:root ]
+on_a_login_path() {
+  env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin sh -c 'command -v node || command -v npm'
+}
+refute "and no login or service finds a node or an npm it did not have" quietly on_a_login_path
+which_node='lua io.stdout:write("NODE=" .. vim.fn.exepath("node") .. " NPM=" .. vim.fn.exepath("npm") .. "\n")'
+out="$(nvh -c "$which_node" -c 'qa!')"
+assert "nvim finds both, in /opt/nvim-node" [ "$out" = "NODE=/opt/nvim-node/bin/node NPM=/opt/nvim-node/bin/npm" ]
+# Last on nvim's PATH: a node the machine has of its own is the one used, as
+# on the Mac, where language servers run on whatever node the shell has.
+mkdir "$TEST_TMP/own-node"
+printf '#!/bin/sh\n' >"$TEST_TMP/own-node/node"
+chmod +x "$TEST_TMP/own-node/node"
+out="$(PATH="$TEST_TMP/own-node:$PATH" nvh -c "$which_node" -c 'qa!')"
+assert "but a node already on PATH comes first" contains "$out" "NODE=$TEST_TMP/own-node/node "
+
+# What lsp.lua asks Mason for on this machine, and whether Mason has each:
+# asked of mason-lspconfig, which is handed the list, and of Mason's registry.
+# Not clangd, of which Mason has no build for Linux on arm64, and not gopls
+# without a go to build it with: Mason reports a failed install at a prompt,
+# every time nvim starts.
+mason_state='lua require("lazy").load({ plugins = { "nvim-lspconfig" } }) local reg = require("mason-registry") local of = require("mason-lspconfig").get_mappings().lspconfig_to_package local asked, absent = {}, {} for _, s in ipairs(require("mason-lspconfig.settings").current.ensure_installed) do asked[#asked + 1] = s if not (of[s] and reg.is_installed(of[s])) then absent[#absent + 1] = s end end io.stdout:write("ASKED=," .. table.concat(asked, ",") .. ",\nABSENT=[" .. table.concat(absent, ",") .. "]\n")'
+out="$(nvh -c "$mason_state" -c 'qa!')"
+asked="$(printf '%s\n' "$out" | sed -n 's/^ASKED=//p')"
+echo "    lsp.lua asks Mason for ${asked:-nothing it could be read from}"
+assert "lsp.lua asks Mason for language servers here" contains "$asked" ",ts_ls,"
+assert "and Mason has every one of them" contains "$out" "ABSENT=[]"
+refute "it is not asked for clangd" contains "$asked" ",clangd,"
+refute "nor for gopls, there being no go" contains "$asked" ",gopls,"
+mkdir "$TEST_TMP/go-bin"
+printf '#!/bin/sh\n' >"$TEST_TMP/go-bin/go"
+chmod +x "$TEST_TMP/go-bin/go"
+out="$(PATH="$TEST_TMP/go-bin:$PATH" nvh -c "$mason_state" -c 'qa!')"
+asked="$(printf '%s\n' "$out" | sed -n 's/^ASKED=//p')"
+assert "with a go on PATH it is asked for gopls" contains "$asked" ",gopls,"
+refute "and still not for clangd" contains "$asked" ",clangd,"
+
+# Installed is not working. Each server is asked for something only a running
+# one can give, by the probe the Mac's suite uses for the web ones and by
+# tests/helpers/diagnostics-probe.lua for the rest. Longer than nvh allows:
+# each probe has a watchdog of its own.
+lsp_probe() { # $1 = a file in tests/helpers
+  timeout 660 nvim --headless -c "luafile $repo/tests/helpers/$1" 2>&1
+}
+out="$(lsp_probe web-lsp-probe.lua)"
+contains "$out" "WEB_PROBE_DONE=true" || printf '%s\n' "$out" | cut -c1-300 | sed 's/^/    /'
+assert "ts_ls attaches to a .js file" contains "$out" "WEB_JS_ATTACHED=true"
+assert "...and finds the definition in the module it imports" contains "$out" "WEB_JS_DEFINITION=true"
+assert "cssls attaches to a .css file" contains "$out" "WEB_CSS_ATTACHED=true"
+assert "...and flags a misspelt property" contains "$out" "WEB_CSS_FLAGS_UNKNOWN_PROPERTY=true"
+assert "html attaches to a .html file" contains "$out" "WEB_HTML_ATTACHED=true"
+assert "...and completes an element name" contains "$out" "WEB_HTML_COMPLETES_ELEMENT=true"
+assert "emmet_language_server attaches to a .html file" contains "$out" "WEB_EMMET_ATTACHED=true"
+assert "...and offers ul>li.item*3 expanded, as a completion" contains "$out" "WEB_EMMET_EXPANDS=true"
+out="$(lsp_probe diagnostics-probe.lua)"
+contains "$out" "DIAG_PROBE_DONE=true" || printf '%s\n' "$out" | cut -c1-300 | sed 's/^/    /'
+# A server that reported only once it was asked again, which passes, and
+# what one that never reported had to show instead.
+printf '%s\n' "$out" | grep -E '_ASKED_AGAIN=[1-9]|_SAW=' | cut -c1-300 | sed 's/^/    /'
+assert "jsonls attaches to a .json file" contains "$out" "DIAG_JSON_ATTACHED=true"
+assert "...and flags a trailing comma" contains "$out" "DIAG_JSON_FOUND=true"
+assert "yamlls attaches to a .yaml file" contains "$out" "DIAG_YAML_ATTACHED=true"
+assert "...and flags a list that is never closed" contains "$out" "DIAG_YAML_FOUND=true"
+assert "bashls attaches to a .sh file" contains "$out" "DIAG_SH_ATTACHED=true"
+assert "...and reports shellcheck's finding on an unquoted \$1" contains "$out" "DIAG_SH_FOUND=true"
+assert "lua_ls attaches to a .lua file" contains "$out" "DIAG_LUA_ATTACHED=true"
+assert "...and flags a global nothing defines" contains "$out" "DIAG_LUA_FOUND=true"
+assert "pyright attaches to a .py file" contains "$out" "DIAG_PY_ATTACHED=true"
+assert "...and flags a name nothing defines" contains "$out" "DIAG_PY_FOUND=true"
+assert "clangd, which is apt's, attaches to a .c file" contains "$out" "DIAG_C_ATTACHED=true"
+assert "...and flags an identifier nothing declares" contains "$out" "DIAG_C_FOUND=true"
+assert "and through all of that nvim said nothing" contains "$out" "DIAG_MESSAGES=[]"
+
+# conform.lua names a formatter for each language, and where one is missing
+# it has the language server format instead, which does not lay a file out
+# the same way. So every formatter it names has to be here, bar the two that
+# are part of a toolchain a server is not given. Asked of conform itself: a
+# formatter added to conform.lua for the Mac and not to bootstrap.sh's Linux
+# half would be a third name in this list.
+out="$(nvh "$TEST_TMP/compose.yaml" \
+  -c 'lua local c = require("conform") local seen, miss = {}, {} for _, list in pairs(c.formatters_by_ft) do for _, name in ipairs(list) do if not seen[name] then seen[name] = true if not c.get_formatter_info(name).available then miss[#miss + 1] = name end end end end table.sort(miss) io.stdout:write("UNAVAILABLE=[" .. table.concat(miss, ",") .. "]\n")' \
+  -c 'qa!')"
+[ "$out" = "UNAVAILABLE=[goimports,rustfmt]" ] || printf '%s\n' "$out" | sed 's/^/    /'
+assert "every formatter conform.lua names is here, bar Go's and Rust's" \
+  [ "$out" = "UNAVAILABLE=[goimports,rustfmt]" ]
+
+# And a save, in a folder under ~, comes out as the Mac would leave it. Each
+# text is one only that formatter, told what the home package tells it, makes:
+#   js   prettier's layout, at ~/.prettierrc's four spaces and not its own two.
+#        ts_ls, formatting in its place, leaves the function on one line.
+#   lua  stylua's double quotes, at ~/.stylua.toml's four spaces and not its
+#        own tab. lua_ls, in its place, leaves the quotes as they were.
+#   sh   shfmt with conform.lua's flags: two spaces, case arms indented.
+#   py   black's double quotes and spacing. Nothing else formats Python.
+#   c    ~/.clang-format's four spaces and not LLVM's two.
+saves_as() { # $1 = extension, $2 = what is written, $3 = what a save has to leave
+  local f="$HOME/loose/save.$1"
+  printf '%s' "$2" >"$f"
+  nvh "$f" -c 'lua vim.wait(1500)' -c 'silent write' -c 'qa!' >/dev/null
+  [ "$(cat "$f")" = "$(printf '%s' "$3")" ] && return 0
+  sed 's/^/      got | /' "$f"
+  return 1
+}
+assert "a .js file is saved as prettier and ~/.prettierrc format it" saves_as js \
+  'function f(){return {a:1}}
+' 'function f() {
+    return { a: 1 };
+}
+'
+assert "a .lua file as stylua and ~/.stylua.toml do" saves_as lua \
+  "local function f()
+return 'a'
+end
+" 'local function f()
+    return "a"
+end
+'
+assert "a .sh file as shfmt does, with conform.lua's flags" saves_as sh \
+  'if true; then
+        echo hi
+fi
+case x in
+a) echo a ;;
+esac
+' 'if true; then
+  echo hi
+fi
+case x in
+  a) echo a ;;
+esac
+'
+assert "a .py file as black does" saves_as py \
+  "x = {  'a':1 }
+" 'x = {"a": 1}
+'
+assert "a .c file as ~/.clang-format has it" saves_as c \
+  'int main(void){if(1){return 0;}return 1;}
+' 'int main(void) {
+    if (1) {
+        return 0;
+    }
+    return 1;
+}
+'
+
+echo
 echo "== a download is checked before it is used =="
 # bootstrap.sh's functions, in a subshell with its set -e.
 boot() { (. "$repo/bootstrap.sh" && "$@"); }
@@ -418,7 +636,11 @@ refute "and deletes it" exists "$TEST_TMP/fetched"
 echo
 echo "== a second run =="
 links() { find "$HOME" -maxdepth 4 -type l -not -path "$repo/*" -printf '%p -> %l\n' | sort; }
+# Mason writes a receipt into each package it installs, so their times say
+# whether anything was installed again.
+receipts() { find "$mason_packages" -maxdepth 2 -name mason-receipt.json -printf '%p %T@\n' | sort; }
 before="$(links)"
+installed="$(receipts)"
 "$repo/bootstrap.sh" >"$log.2" 2>&1
 rc=$?
 [ "$rc" -eq 0 ] || tail -n 40 "$log.2"
@@ -429,20 +651,38 @@ refute "it does not generate the locale again" grep -q 'Generating the' "$log.2"
 refute "nor change the login shell again" grep -q 'Making zsh the login shell' "$log.2"
 refute "nor download Neovim again" grep -q 'Installing Neovim [0-9]' "$log.2"
 refute "nor the tree-sitter CLI" grep -q 'Installing the tree-sitter CLI' "$log.2"
+refute "nor Node" grep -q 'Installing Node' "$log.2"
+assert "Mason had packages to install the first time" [ -n "$installed" ]
+assert "and installs none of them again" [ "$installed" = "$(receipts)" ]
 refute "and it warns about nothing" grep -q '^WARN:' "$log.2"
 
 echo
-echo "== with an npm, the language-server plugin is back =="
-# Last, because it changes the machine: an npm on PATH is all lsp.lua's
-# condition asks, so lazy installs the plugin and loads it. Then the complaint
-# is made that the Neovim section found absent: so the condition is what kept
-# that run quiet, and that run could have heard it.
-mkdir "$TEST_TMP/npm-bin"
-printf '#!/bin/sh\nexit 1\n' >"$TEST_TMP/npm-bin/npm"
-chmod +x "$TEST_TMP/npm-bin/npm"
-out="$(PATH="$TEST_TMP/npm-bin:$PATH" nvh "$TEST_TMP/compose.yaml" -c "$lsp_state" -c 'qa!')"
-assert "the plugin loads" contains "$out" "LSP=loaded"
-assert "and says yaml-language-server is not there to run" contains "$out" "yaml-language-server"
+echo "== where Node could not be installed =="
+# Last, because it changes the machine. The Node is taken away and bootstrap.sh
+# run with a curl that fails, which is a server that could not reach
+# nodejs.org: the run has to end in an error that says what is missing, having
+# set up the rest, and nvim has to start without language servers and without
+# a word, which is what lsp.lua's cond is for. Then a run with the network
+# back, which is the retry the error promises.
+as_root mv /opt/nvim-node /opt/nvim-node.away
+mkdir "$TEST_TMP/no-network"
+printf '#!/bin/sh\nexit 6\n' >"$TEST_TMP/no-network/curl"
+chmod +x "$TEST_TMP/no-network/curl"
+PATH="$TEST_TMP/no-network:$PATH" "$repo/bootstrap.sh" >"$log.3" 2>&1
+rc=$?
+assert "bootstrap.sh ends in an error" [ "$rc" -ne 0 ]
+assert "having said that Node could not be downloaded" grep -q '^WARN: Could not download node-' "$log.3"
+assert "and that the language servers are what is missing" \
+  grep -q "^ERROR: .*not all of Neovim's language servers" "$log.3"
+out="$(nvh "$TEST_TMP/compose.yaml" -c "$lsp_state" -c 'qa!')"
+[ "$out" = "LSP=out" ] || printf '%s\n' "$out" | sed 's/^/    /'
+assert "nvim then opens a YAML file without the language-server plugin, and says nothing" [ "$out" = "LSP=out" ]
+"$repo/bootstrap.sh" >"$log.4" 2>&1
+rc=$?
+[ "$rc" -eq 0 ] || tail -n 40 "$log.4"
+assert "run again with the network back, it exits 0" [ "$rc" -eq 0 ]
+out="$(nvh "$TEST_TMP/compose.yaml" -c "$lsp_state" -c 'qa!')"
+assert "and the language-server plugin is back" [ "$out" = "LSP=loaded" ]
 cmp -s "$lock" "$lock_before" || diff "$lock_before" "$lock" | head -n 12 | sed 's/^/    /'
 assert "lazy-lock.json is as it was through that too" cmp -s "$lock" "$lock_before"
 

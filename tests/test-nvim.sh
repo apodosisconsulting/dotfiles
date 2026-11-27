@@ -600,6 +600,32 @@ else
 fi
 
 echo
+echo "== on the Mac, Mason is asked for every server lsp.lua lists =="
+# lsp.lua's mason_can_install() takes clangd, and gopls where there is no go,
+# out of what Mason is asked for, which is for the servers bootstrap.sh sets
+# up: Mason has no clangd to give an arm64 Linux, and builds gopls with go. The
+# Mac is let through whatever PATH holds, for the reason the section above
+# gives. So nvim is started with a PATH that has no go on it, and what
+# mason-lspconfig was handed has to be the list as lsp.lua writes it. GO=0 is
+# nvim's own word that it found none. Off a Mac, tests/linux-server.sh asks.
+if [ "$(uname)" = Darwin ]; then
+  mason_listed="$(sed -n '/ensure_installed = mason_can_install({/,/})/p' "$NVIM_CONFIG/lua/rich/plugins/lsp.lua" |
+    grep -vE '^[[:space:]]*--' | grep -oE '"[a-z_]+"' | tr -d '"' | LC_ALL=C sort -u | paste -sd, -)"
+  out="$(PATH="$CLIP_BIN:/usr/bin:/bin" XDG_STATE_HOME="$STATE" XDG_CACHE_HOME="$CACHE" \
+    "$(command -v nvim)" --headless "$SANDBOX/start.lua" \
+    -c 'lua local asked = vim.deepcopy(require("mason-lspconfig.settings").current.ensure_installed) table.sort(asked) print("MASON_ASKED=" .. table.concat(asked, ",") .. " GO=" .. vim.fn.executable("go"))' \
+    -c 'qa!' 2>&1)"
+  if [ -z "$mason_listed" ]; then
+    no "could not read lsp.lua's ensure_installed list — the comparison would be vacuous"
+  else
+    assert "with no go on PATH, Mason is still asked for all of them, gopls and clangd included" \
+      contains "$out" "MASON_ASKED=$mason_listed GO=0"
+  fi
+else
+  printf '  \033[33mSKIP\033[0m  not a Mac, where Mason is not asked for clangd, nor for gopls without a go\n'
+fi
+
+echo
 echo "== lua_ls never takes ~ for its root =="
 # The home package links a .stylua.toml into ~, and lspconfig counts one as the
 # mark of a Lua project, so every Lua file under ~ with no nearer mark was
