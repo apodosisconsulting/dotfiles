@@ -95,21 +95,37 @@ jobs:
     # cannot say: on a Mac that half of the script never runs. Each cell is a
     # stock image of one release, as root with no sudo installed, which is how
     # Debian hands a server over, or as a new user who has sudo.
-    # tests/linux-server.sh runs bootstrap.sh there and checks the shell, tmux
-    # and git it leaves behind.
+    # tests/linux-server.sh runs bootstrap.sh there and checks the shell, tmux,
+    # git and Neovim it leaves behind.
     #
     # ubuntu:22.04 is the release bootstrap.sh refuses, its git being too old
     # for the git config here. The test checks the refusal instead: that it is
     # made for that reason, and that nothing is left half linked.
-    runs-on: ubuntu-latest
+    #
+    # The two arm cells are for the files bootstrap.sh downloads, which are
+    # one per processor: Neovim, and the tree-sitter CLI in the older release
+    # Debian 12 needs and the newer one everything else gets. A wrong sha256
+    # for an arm file would otherwise first be seen on an arm server. runner is
+    # a list of one so that those two are cells of their own: an include that
+    # only added a key to an image and account already here would be folded
+    # into that cell, and take its x86 run away.
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         image: ["debian:12", "debian:13", "ubuntu:24.04", "ubuntu:26.04"]
         account: [root, user]
+        runner: [ubuntu-latest]
         include:
           - image: "ubuntu:22.04"
             account: root
+            runner: ubuntu-latest
+          - image: "debian:12"
+            account: root
+            runner: ubuntu-24.04-arm
+          - image: "ubuntu:24.04"
+            account: user
+            runner: ubuntu-24.04-arm
     container: ${{ matrix.image }}
 
     steps:

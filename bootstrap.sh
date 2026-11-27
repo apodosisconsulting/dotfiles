@@ -206,23 +206,190 @@ as_root() {
   fi
 }
 
+# The sha256 of every release file install_neovim_linux may fetch: the digest
+# its release page lists, and the one each file had when it was downloaded and
+# run. A new release means a new line here. A file with no line is refused,
+# not fetched unchecked, and so is one whose contents have changed.
+release_sha256() { # $1 = project-version/file
+  case "$1" in
+    neovim-0.12.6/nvim-linux-x86_64.tar.gz) echo 474430d53e6264f6d6dd18db42d6dc9df3a1b56ca9e88a325bbf860e1a811d87 ;;
+    neovim-0.12.6/nvim-linux-arm64.tar.gz) echo 8f1f64a0bdb97247034038c3823c6cbad5bdf9ecd5751b85494b71c3ee04c815 ;;
+    tree-sitter-0.27.2/tree-sitter-linux-x64.gz) echo 7ed56d152c52437397b9fcaa43cf341f49933cecc1ca291843f0d347c6e2cb3a ;;
+    tree-sitter-0.27.2/tree-sitter-linux-arm64.gz) echo 34fcc5c4fa7bdd2058a2a45a03b6eb9a49b03a93b6d52ec750f99b1516d98d33 ;;
+    tree-sitter-0.25.10/tree-sitter-linux-x64.gz) echo 8283ddba69253c698f6e987ba0e2f9285e079c8db4d36ebe1394b5bb3a0ebdfd ;;
+    tree-sitter-0.25.10/tree-sitter-linux-arm64.gz) echo 07fbff8ae0eeb0d3e496e14fc1a30dcc730cc2c97d70e601e5357f2e51958af5 ;;
+    *) return 1 ;;
+  esac
+}
+
+sha256_is() { # $1 = file, $2 = the sha256 it should have
+  printf '%s  %s\n' "$2" "$1" | sha256sum -c --status -
+}
+
+# One file from a project's GitHub release page, checked against
+# release_sha256 before anything uses it. A file that does not match is
+# deleted, so nothing unchecked is left where a later step could run it.
+fetch_release() { # $1 = owner/project, $2 = version, $3 = file, $4 = where to put it
+  local sum
+  if ! sum="$(release_sha256 "${1##*/}-$2/$3")"; then
+    warn "bootstrap.sh records no sha256 for $3 of ${1##*/} $2, so it was not downloaded"
+    return 1
+  fi
+  if ! curl --proto '=https' --tlsv1.2 -fsSL -o "$4" "https://github.com/$1/releases/download/v$2/$3"; then
+    warn "Could not download $3 of ${1##*/} $2"
+    return 1
+  fi
+  if ! sha256_is "$4" "$sum"; then
+    rm -f "$4"
+    warn "$3 of ${1##*/} $2 is not the file bootstrap.sh expects (its sha256 differs), so it was deleted"
+    return 1
+  fi
+}
+
+install_neovim_linux() {
+  # The two things here that apt cannot supply. nvim-treesitter's main branch,
+  # which treesitter.lua uses, needs Neovim 0.12 and a tree-sitter CLI of
+  # 0.26.1 or later to build each parser with; the newest that any release
+  # this runs on packages are 0.11 and 0.25, both Ubuntu 26.04's. So both come
+  # from their own projects' release pages, at a version written here and
+  # checked by fetch_release: Neovim unpacked whole into /opt/nvim, the CLI a
+  # single file, each with its command in /usr/local/bin. Already there at
+  # that version is left alone.
+  #
+  # Returns 1 when either could not be installed; install_linux carries on
+  # without them, and says so at the end.
+  local nvim_version=0.12.6 ts_version nvim_arch ts_arch glibc tmp
+  case "$(uname -m)" in
+    x86_64) nvim_arch=x86_64 ts_arch=x64 ;;
+    aarch64) nvim_arch=arm64 ts_arch=arm64 ;;
+    *)
+      warn "Neovim publishes no Linux build for $(uname -m)"
+      return 1
+      ;;
+  esac
+
+  # The CLI's builds from 0.26.1 on need glibc 2.39, and Debian 12 has 2.36:
+  # there the newest one does not start. 0.25.10 is the last that does.
+  # It is older than nvim-treesitter asks for, and it builds every parser
+  # treesitter.lua lists all the same; tests/linux-server.sh does that with it
+  # on Debian 12 and checks they load. A parser for some other language,
+  # built the first time a file of it is opened, has not been tried with it.
+  # sort -C -V succeeds when the two are in version order, 2.39 first.
+  glibc="$(getconf GNU_LIBC_VERSION | awk '{ print $2 }')"
+  if printf '%s\n' 2.39 "$glibc" | sort -C -V; then
+    ts_version=0.27.2
+  else
+    ts_version=0.25.10
+  fi
+
+  tmp="$(mktemp -d)" || return 1
+
+  # --no-same-owner, or root unpacks every file as the uid that built the
+  # release, which on this machine is nobody or, worse, somebody.
+  if [[ "$(/opt/nvim/bin/nvim --version 2>/dev/null | awk 'NR == 1 { print $2 }')" != "v$nvim_version" ]]; then
+    log "Installing Neovim $nvim_version"
+    if ! {
+      fetch_release neovim/neovim "$nvim_version" "nvim-linux-$nvim_arch.tar.gz" "$tmp/nvim.tar.gz" &&
+        as_root rm -rf /opt/nvim &&
+        as_root install -d -m 755 /opt/nvim &&
+        as_root tar -xzf "$tmp/nvim.tar.gz" -C /opt/nvim --strip-components=1 --no-same-owner &&
+        as_root ln -sf /opt/nvim/bin/nvim /usr/local/bin/nvim
+    }; then
+      rm -rf "$tmp"
+      return 1
+    fi
+  fi
+
+  if [[ "$(/usr/local/bin/tree-sitter --version 2>/dev/null | awk '{ print $2 }')" != "$ts_version" ]]; then
+    log "Installing the tree-sitter CLI $ts_version"
+    if ! {
+      fetch_release tree-sitter/tree-sitter "$ts_version" "tree-sitter-linux-$ts_arch.gz" "$tmp/tree-sitter.gz" &&
+        gunzip "$tmp/tree-sitter.gz" &&
+        as_root install -m 755 "$tmp/tree-sitter" /usr/local/bin/tree-sitter
+    }; then
+      rm -rf "$tmp"
+      return 1
+    fi
+  fi
+
+  rm -rf "$tmp"
+}
+
+prime_neovim_linux() {
+  # The first start of nvim clones every plugin and builds every parser, and
+  # on the Mac that is what happens, in front of whoever started it. Here it
+  # is done now, so the first nvim on the server opens a file instead of
+  # spending a minute on that: the same headless restore CI primes its runner
+  # with, which installs each plugin at the commit lazy-lock.json pins. The
+  # parsers are built by nvim-treesitter's build step in treesitter.lua, with
+  # the CLI and compiler installed above.
+  #
+  # Then what it left, because nvim exits 0 whatever happened: a download that
+  # died halfway is a line in its output and a parser that is not there. The
+  # parsers are what is looked for, read off treesitter.lua's own list so the
+  # two cannot drift. Each is a source archive fetched from GitHub and then
+  # compiled, so they are what a connection that drops leaves short. A restore
+  # does not run the build again for a plugin already at its commit, so
+  # missing parsers get one more build, which is also how a second run of this
+  # script finishes what the first could not. Whatever is missing after that
+  # is only warned about, because nvim builds a missing parser when it opens a
+  # file. A plugin that failed to clone is not looked for at all: nvim
+  # installs it when it next starts, in plain view.
+  #
+  # timeout and no stdin: lazy.lua asks for a key when it cannot clone lazy
+  # itself, and nothing here could press one.
+  local data="${XDG_DATA_HOME:-$HOME/.local/share}/nvim"
+  local out parsers name missing
+  out="$(mktemp)"
+  parsers="$(sed -n '/^local parsers = {$/,/^}$/p' "$DOTFILES_DIR/nvim/.config/nvim/lua/rich/plugins/treesitter.lua" |
+    grep -vE '^[[:space:]]*--' | grep -oE '"[a-z_]+"' | tr -d '"' || true)"
+  missing_parsers() {
+    for name in $parsers; do
+      [[ -e "$data/site/parser/$name.so" ]] || printf '%s ' "$name"
+    done
+  }
+
+  log "Installing Neovim's plugins and building its parsers"
+  timeout 900 nvim --headless "+Lazy! restore" +qa </dev/null >"$out" 2>&1 || true
+  if [[ -n "$(missing_parsers)" ]]; then
+    timeout 900 nvim --headless "+Lazy! build nvim-treesitter" +qa </dev/null >>"$out" 2>&1 || true
+  fi
+
+  missing="$(missing_parsers)"
+  if [[ -z "$parsers" ]]; then
+    warn "Read no parsers out of treesitter.lua, so whether nvim built them was not checked"
+  elif [[ -n "$missing" ]]; then
+    warn "Neovim did not build these parsers: ${missing% }. It builds what is missing when it opens a file. What it said is in $out"
+  else
+    rm -f "$out"
+  fi
+}
+
 install_linux() {
-  # What a hosting server gets: zsh, tmux and git, set up as on the Mac, from
-  # apt alone. No Neovim, whose config assumes the Mac's toolchain around it (a
-  # current Neovim, node, go, a compiler), no tmux plugins, no git hooks, and
-  # nothing fetched from anywhere but the distribution's own archive. Debian
-  # and Ubuntu, because every package name and path below is theirs.
-  # tests/linux-server.sh runs this on a fresh one of each and checks what it
-  # built; CI does that on every push.
+  # What a hosting server gets: zsh, tmux, git and Neovim, each set up as on
+  # the Mac. Everything but Neovim comes from apt; install_neovim_linux says
+  # where that comes from and why. No language servers, formatters or the
+  # toolchains behind them (node, go, rust), which is most of what the Mac
+  # installs: lsp.lua keeps the language-server plugins out of a machine with
+  # no npm. No tmux plugins, and no git hooks. Debian and Ubuntu, because every
+  # package name and path below is theirs. tests/linux-server.sh runs this on a
+  # fresh one of each and checks what it built; CI does that on every push.
   command -v apt-get >/dev/null 2>&1 ||
     die "On Linux this script supports Debian and Ubuntu only: there is no apt-get here."
   [[ $EUID -eq 0 ]] || need_cmd sudo
 
   # The two zsh plugins are the ones .zshrc sources from /usr/share, and
-  # locales is what provides locale-gen. The lock timeout is for a server in
-  # its first minutes, when unattended-upgrades holds dpkg's lock: apt-get
-  # then waits for it instead of failing at once.
-  local pkgs=(zsh tmux git stow fzf locales zsh-autosuggestions zsh-syntax-highlighting)
+  # locales is what provides locale-gen. The second line is Neovim's: curl
+  # fetches it and, with tar, every parser's source; gcc, libc6-dev and make
+  # compile the parsers and telescope's fzf sorter on the machine, there being
+  # no builds of either to download; ripgrep is what telescope lists and
+  # searches files with. The lock timeout is for a server in its first
+  # minutes, when unattended-upgrades holds dpkg's lock: apt-get then waits
+  # for it instead of failing at once.
+  local pkgs=(
+    zsh tmux git stow fzf locales zsh-autosuggestions zsh-syntax-highlighting
+    curl ca-certificates gcc libc6-dev make ripgrep
+  )
   log "Installing packages: ${pkgs[*]}"
   as_root apt-get update
   as_root env DEBIAN_FRONTEND=noninteractive \
@@ -262,14 +429,22 @@ install_linux() {
       warn "Could not generate $lang (is it listed in /etc/locale.gen?)"
   fi
 
-  # Three packages, not the Mac's seven. nvim and wezterm configure programs
-  # that are not installed here, and starship and home (the formatter configs)
+  # Not fatal where it fails. The rest of this is worth having without it,
+  # .zshrc falls back to vi where there is no nvim, and a second run tries
+  # again; but the run then ends in an error, below, not in OK.
+  local neovim=installed
+  install_neovim_linux || neovim=missing
+
+  # Four packages, not the Mac's seven. wezterm configures a program that is
+  # not installed here, and starship and home (the formatter configs)
   # likewise. The same mkdir as stow_packages, for the same reason: without it
   # stow folds the whole of .local into one link into this repo.
-  log "Stowing zsh, tmux and git"
+  log "Stowing zsh, tmux, git and nvim"
   mkdir -p "$HOME/.local/bin" "$HOME/.config"
   cd "$DOTFILES_DIR"
-  stow -R -t "$HOME" zsh tmux git
+  stow -R -t "$HOME" zsh tmux git nvim
+
+  [[ $neovim == missing ]] || prime_neovim_linux
 
   # The login shell of whoever ran this. Through as_root, because chsh run by
   # root asks for no password and the first user of a cloud image often has
@@ -282,7 +457,9 @@ install_linux() {
     as_root chsh -s "$zsh_path" "$user"
   fi
 
-  log "OK: zsh, tmux and git are set up. Log in again, or run: exec zsh -l"
+  [[ $neovim == installed ]] ||
+    die "zsh, tmux and git are set up, and Neovim is not: what failed is above. Run this again to retry it."
+  log "OK: zsh, tmux, git and Neovim are set up. Log in again, or run: exec zsh -l"
 }
 
 post_checks() {

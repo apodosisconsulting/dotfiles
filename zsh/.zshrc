@@ -152,11 +152,12 @@ zstyle ':completion:*' matcher-list 'm:{a-zA-Z}={A-Za-z}'
 # Environment
 # -------------------------
 
-# Editor: nvim where it is installed. A server set up by bootstrap.sh's Linux
-# branch has none, and there git, crontab -e and everything else that reads
-# these would be told to run a program that does not exist; Debian's and
-# Ubuntu's cloud images both come with a vi. git's own config names no editor,
-# so that it follows these too.
+# Editor: nvim where it is installed. bootstrap.sh installs it on a server
+# too, but from a download that can fail, and this file is linked either way;
+# without an nvim, git, crontab -e and everything else that reads these would
+# be told to run a program that does not exist. Debian's and Ubuntu's cloud
+# images both come with a vi. git's own config names no editor, so that it
+# follows these too.
 if (( $+commands[nvim] )); then
   export EDITOR="nvim" VISUAL="nvim"
 else
@@ -195,7 +196,7 @@ setopt inc_append_history
 # Aliases
 # -------------------------
 alias ll='ls -lah'
-# Only where there is an nvim: on a server without one this would turn a vim
+# Only where there is an nvim: on a machine without one this would turn a vim
 # that works into a command that is not found.
 if (( $+commands[nvim] )); then
   alias vim='nvim'

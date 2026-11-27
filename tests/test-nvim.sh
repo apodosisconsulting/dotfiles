@@ -581,6 +581,25 @@ else
 fi
 
 echo
+echo "== on the Mac the language-server plugin does not wait for an npm =="
+# lsp.lua's cond keeps the plugin off a machine with no npm, which is for the
+# servers bootstrap.sh sets up, and lets the Mac through whatever PATH holds:
+# here a missing npm should be Mason failing out loud, not a config with no
+# language servers and nothing said about it. So nvim is started with a PATH
+# that has no npm on it, and the plugin has to be one lazy still runs. NPM=0
+# is nvim's own word that it found none, without which this would pass on any
+# PATH. Off a Mac the answer is the other one, and tests/linux-server.sh asks.
+if [ "$(uname)" = Darwin ]; then
+  out="$(PATH="$CLIP_BIN:/usr/bin:/bin" XDG_STATE_HOME="$STATE" XDG_CACHE_HOME="$CACHE" \
+    "$(command -v nvim)" --headless "$SANDBOX/start.lua" \
+    -c 'lua print("LSP_SPEC=" .. tostring(require("lazy.core.config").plugins["nvim-lspconfig"] ~= nil) .. " NPM=" .. vim.fn.executable("npm"))' \
+    -c 'qa!' 2>&1)"
+  assert "with no npm on PATH, lazy still runs nvim-lspconfig" contains "$out" "LSP_SPEC=true NPM=0"
+else
+  printf '  \033[33mSKIP\033[0m  not a Mac, where the plugin does wait for an npm\n'
+fi
+
+echo
 echo "== rust-analyzer is rustup's, not Mason's =="
 # Mason puts its bin dir first on nvim's PATH, so lsp.lua names rustup's proxy
 # by path; a bare "rust-analyzer" resolved to Mason's build wherever Mason had
