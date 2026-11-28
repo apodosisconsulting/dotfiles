@@ -4,7 +4,7 @@
 # --fast, not the full run, and the reasoning matters because it is a real
 # trade-off rather than an oversight.
 #
-# The full run is 18 suites, and the 9 suites that drive a real terminal, editor
+# The full run is 19 suites, and the 9 suites that drive a real terminal, editor
 # or language server are where nearly all of the time goes — minutes rather than
 # seconds. A pre-push hook that takes minutes is one you start passing
 # --no-verify to, and a hook that is routinely bypassed is worse than no hook at

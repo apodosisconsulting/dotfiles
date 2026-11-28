@@ -240,14 +240,19 @@ fi
 # SHIFT | CTRL R, and CTRL R.
 restore_key="$(grep -E "^[[:space:]]*set .*@resurrect-restore " tmux/.config/tmux/tmux.conf 2>/dev/null |
   tail -1 | sed -n "s/.*@resurrect-restore '\([^']*\)'.*/\1/p")"
-if ! command -v wezterm >/dev/null 2>&1; then
+# Read once, for this check and the one on Cmd-C after it.
+wez_keys=""
+wez_rc=0
+if command -v wezterm >/dev/null 2>&1; then
+  wez_keys="$(mktemp "${TMPDIR:-/tmp}/wezterm-keys.XXXXXX")"
+  WEZTERM_CONFIG_FILE="$REPO/wezterm/.config/wezterm/wezterm.lua" wezterm show-keys >"$wez_keys" 2>/dev/null
+  wez_rc=$?
+fi
+if [ -z "$wez_keys" ]; then
   meh "wezterm not installed, cannot check that tmux's restore key gets past it"
 elif [ -z "$restore_key" ]; then
   bad "could not read @resurrect-restore out of tmux.conf — whether WezTerm lets it through cannot be said"
 else
-  wez_keys="$(mktemp "${TMPDIR:-/tmp}/wezterm-keys.XXXXXX")"
-  WEZTERM_CONFIG_FILE="$REPO/wezterm/.config/wezterm/wezterm.lua" wezterm show-keys >"$wez_keys" 2>/dev/null
-  wez_rc=$?
   wez_hits="$(awk -v key="$restore_key" '
     function norm(s,   a, n, i, j, t, out) {
       n = split(s, a, " ")
@@ -294,7 +299,6 @@ else
     }
     END { print "rows " rows + 0 }
   ' "$wez_keys")"
-  rm -f "$wez_keys"
   wez_rows="$(printf '%s\n' "$wez_hits" | sed -n 's/^rows //p')"
   wez_taken="$(printf '%s\n' "$wez_hits" | grep -v '^rows ' | paste -sd';' -)"
   case "$wez_rows" in '' | *[!0-9]*) wez_rows=0 ;; esac
@@ -305,6 +309,49 @@ else
   else
     ok "tmux's restore key '$restore_key' is in none of WezTerm's $wez_rows key assignments, so it reaches tmux"
   fi
+fi
+
+# Cmd-C must not be WezTerm's default, CopyTo(Clipboard). That writes what
+# WezTerm has selected to the clipboard whether or not it has anything
+# selected, and inside tmux it has not: tmux has the mouse, so a drag selects
+# in tmux or in the program in the pane, never in WezTerm, and tmux has copied
+# its selection by the time the button is up. Cmd-C after that replaced the
+# clipboard with an empty string, and a paste anywhere gave nothing.
+# wezterm.lua's comment has what was seen. It binds the key to a function
+# that copies only where WezTerm has a selection; show-keys lists a function as
+# EmitEvent, and that is what is looked for. What the function does once
+# called is tests/test-wezterm.sh's to say: that suite cannot ask the installed
+# WezTerm whether the function is on the key, and this cannot call it.
+#
+# The row has to be there and be that. One that is missing is a failure and
+# not a pass: it is what a show-keys that renamed its headings would look like
+# from here, and so is a table that could not be read at all.
+if [ -z "$wez_keys" ]; then
+  meh "wezterm not installed, cannot check what Cmd-C does in it"
+else
+  wez_cmd_c="$(awk '
+    /^Default key table/ { on = 1; next }
+    /^[^[:space:]-]/ { on = 0 }
+    on && /->/ {
+      left = $0; sub(/->.*/, "", left)
+      if (split(left, f, " ") == 2 && f[1] == "SUPER" && f[2] == "c") {
+        act = $0; sub(/^.*->[[:space:]]*/, "", act); sub(/[[:space:]]+$/, "", act)
+        print act
+      }
+    }
+  ' "$wez_keys")"
+  rm -f "$wez_keys"
+  case "$wez_cmd_c" in
+    'EmitEvent('*)
+      ok "Cmd-C in WezTerm is wezterm.lua's own function, not the default copy that empties the clipboard when WezTerm has nothing selected"
+      ;;
+    '')
+      bad "found no row for Cmd-C in WezTerm's key table (show-keys exit $wez_rc) — what the key does there cannot be said"
+      ;;
+    *)
+      bad "Cmd-C in WezTerm is $(printf '%s' "$wez_cmd_c" | paste -sd';' -), not wezterm.lua's function — with nothing selected in WezTerm, the usual case inside tmux, the default replaces the clipboard with an empty string"
+      ;;
+  esac
 fi
 
 section "Editor tooling"

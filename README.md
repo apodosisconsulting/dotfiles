@@ -209,6 +209,12 @@ own buffer. The shell's own cut and paste keys (Ctrl-U, Ctrl-W, Ctrl-Y) still
 use zsh's separate kill ring, deliberately: clearing a line would otherwise
 overwrite the clipboard.
 
+A mouse drag in a pane selects in tmux, which copies it when the button comes
+up, and WezTerm itself has nothing selected. So Cmd-C in WezTerm is set to copy
+only where WezTerm has a selection of its own, which a Shift-drag makes, and to
+do nothing otherwise: its default writes the empty selection over the
+clipboard.
+
 ## Updating
 
 | What               | How                                                  |

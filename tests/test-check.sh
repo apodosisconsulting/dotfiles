@@ -295,6 +295,20 @@ mutate_machine "a restore key machine.sh cannot read fails rather than passing v
 mutate_machine "no rows read out of WezTerm's key table fails rather than passing vacuously" "so it reaches tmux" \
   sed -i '' 's|/^Default key table/|/^No such heading/|' checks/machine.sh
 
+# The defect the Cmd-C check exists for: the key left on WezTerm's default,
+# which writes what WezTerm has selected over the clipboard, and inside tmux
+# that is the empty string.
+mutate_machine "Cmd-C left on WezTerm's default copy is caught" "Cmd-C in WezTerm is" \
+  python3 -c 'p = "wezterm/.config/wezterm/wezterm.lua"; s = open(p).read()
+a = s.index("        {\n            key = \"c\",\n")
+b = s.index("        },\n", a) + len("        },\n")
+open(p, "w").write(s[:a] + s[b:])'
+
+# A reader that finds no row for the key has nothing to judge, and has to say
+# so rather than pass.
+mutate_machine "no row read for Cmd-C fails rather than passing vacuously" "Cmd-C in WezTerm is" \
+  sed -i '' 's/f\[2\] == "c"/f[2] == "no-such-key"/' checks/machine.sh
+
 # The defect this exists for: Enter and a mouse drag copying into tmux's own
 # buffer, which is a second clipboard.
 #
@@ -1081,7 +1095,7 @@ mutate "a timing quoted in the prose is caught" "describes nothing that is not h
   bash -c 'printf "\nThe hook takes about 19s.\n" >> README.md'
 
 mutate "a suite count that no longer matches tests/ is caught" "describes nothing that is not here" \
-  sed -i '' 's/18 suites/17 suites/' .githooks/pre-push
+  sed -i '' 's/19 suites/18 suites/' .githooks/pre-push
 
 # The anti-vacuity guards. An extractor that quietly returns nothing would turn
 # every comparison above into "" = "", which passes while asserting nothing.
