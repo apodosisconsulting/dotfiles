@@ -220,6 +220,10 @@ release_sha256() { # $1 = project-version/file
     tree-sitter-0.25.10/tree-sitter-linux-arm64.gz) echo 07fbff8ae0eeb0d3e496e14fc1a30dcc730cc2c97d70e601e5357f2e51958af5 ;;
     node-26.13.1/node-v26.13.1-linux-x64.tar.gz) echo 518674de2b621728a5e4486f5fb3b7d2900bb3cc4aa97969edaa463db99f9778 ;;
     node-26.13.1/node-v26.13.1-linux-arm64.tar.gz) echo 80a330b35415382878df18d41afbd106ea89bfb3be0087d6608e289a14c5cc7d ;;
+    go-1.27.4/go1.27.4.linux-amd64.tar.gz) echo 7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840 ;;
+    go-1.27.4/go1.27.4.linux-arm64.tar.gz) echo 3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92 ;;
+    rustup-1.29.3/x86_64-unknown-linux-gnu/rustup-init) echo b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55 ;;
+    rustup-1.29.3/aarch64-unknown-linux-gnu/rustup-init) echo 9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282 ;;
     *) return 1 ;;
   esac
 }
@@ -231,7 +235,8 @@ sha256_is() { # $1 = file, $2 = the sha256 it should have
 # One file of a project's release, checked against release_sha256 before
 # anything uses it. A file that does not match is deleted, so nothing
 # unchecked is left where a later step could run it. From the project's GitHub
-# release page, except Node, which publishes its builds on its own site.
+# release page, except Node, Go and rustup, which publish their builds on
+# their own sites.
 fetch_release() { # $1 = owner/project, $2 = version, $3 = file, $4 = where to put it
   local sum url
   if ! sum="$(release_sha256 "${1##*/}-$2/$3")"; then
@@ -240,6 +245,8 @@ fetch_release() { # $1 = owner/project, $2 = version, $3 = file, $4 = where to p
   fi
   case "$1" in
     nodejs/node) url="https://nodejs.org/dist/v$2/$3" ;;
+    golang/go) url="https://go.dev/dl/$3" ;;
+    rust-lang/rustup) url="https://static.rust-lang.org/rustup/archive/$2/$3" ;;
     *) url="https://github.com/$1/releases/download/v$2/$3" ;;
   esac
   if ! curl --proto '=https' --tlsv1.2 -fsSL -o "$4" "$url"; then
@@ -416,6 +423,127 @@ install_node_linux() {
   rm -rf "$tmp"
 }
 
+install_go_linux() {
+  # Go: what Mason builds gopls and goimports with, what gopls runs to load a
+  # package, and the toolchain of whoever writes Go on the server. Not apt's,
+  # which is the Go each release froze: 1.19 on Debian 12, 1.22 on Ubuntu
+  # 24.04, and 1.24 on Debian 13, where building gopls first had it download a
+  # newer Go than itself. So the release named here, from go.dev, checked by
+  # fetch_release like Neovim and Node.
+  #
+  # Unpacked whole into /opt/go, with go and gofmt linked into /usr/local/bin,
+  # as nvim is, so every shell finds them and so does an nvim however it was
+  # started. Node is kept off that PATH because a site may run on the server's
+  # own node; nothing runs on a go that was not there, and a server that has
+  # a go of its own, apt's or anyone's, keeps it and is given no other: this
+  # says so and returns. Already there at that version is left alone.
+  #
+  # Returns 1 when it could not be installed; install_linux carries on, and
+  # lsp.lua does not ask Mason for gopls where there is no go.
+  local go_version=1.27.4 arch tmp own
+  case "$(uname -m)" in
+    x86_64) arch=amd64 ;;
+    aarch64) arch=arm64 ;;
+    *)
+      warn "bootstrap.sh names no Go build for $(uname -m)"
+      return 1
+      ;;
+  esac
+  [[ "$(/opt/go/bin/go version 2>/dev/null | awk '{ print $3 }')" != "go$go_version" ]] || return 0
+  own="$(command -v go || true)"
+  if [[ -n "$own" && "$(readlink -f "$own")" != /opt/go/bin/go ]]; then
+    log "This server has a go of its own, $own, which is left as it is"
+    return 0
+  fi
+
+  log "Installing Go $go_version"
+  tmp="$(mktemp -d)" || return 1
+  if ! {
+    fetch_release golang/go "$go_version" "go$go_version.linux-$arch.tar.gz" "$tmp/go.tar.gz" &&
+      as_root rm -rf /opt/go &&
+      as_root install -d -m 755 /opt/go &&
+      as_root tar -xzf "$tmp/go.tar.gz" -C /opt/go --strip-components=1 --no-same-owner &&
+      as_root ln -sf /opt/go/bin/go /usr/local/bin/go &&
+      as_root ln -sf /opt/go/bin/gofmt /usr/local/bin/gofmt
+  }; then
+    rm -rf "$tmp"
+    return 1
+  fi
+  rm -rf "$tmp"
+}
+
+install_rust_linux() {
+  # Rust, rustup's, as the Mac's install_rust has it: in ~/.cargo and
+  # ~/.rustup of whoever runs this. lsp.lua runs rust-analyzer from
+  # ~/.cargo/bin by path, and .zshrc sources ~/.cargo/env, which puts cargo
+  # and rustfmt on a login's PATH. A server that already has a rustup or a
+  # cargo keeps it.
+  #
+  # rustup-init is fetched as a release file with its sha256 here. The Mac's
+  # half pipes https://sh.rustup.rs into a shell; that script only finds and
+  # downloads this same program, and nothing checks either. The toolchain is
+  # the stable one of the day, as on the Mac, which rustup checks against the
+  # sha256 in the channel's manifest.
+  #
+  # The minimal profile and four components, which together are what the Mac
+  # has: clippy, which lsp.lua has rust-analyzer check with on save; rustfmt,
+  # which conform.lua formats with; rust-analyzer; and rust-src, the standard
+  # library's source, which rust-analyzer reads. The default profile's other
+  # part is rust-docs, pages for a browser a server does not have. Components
+  # are asked for again on every run, and only the missing ones installed.
+  #
+  # Returns 1 when any of it could not be installed.
+  local rustup_version=1.29.3 target tmp out have c
+  local components=(clippy rustfmt rust-analyzer rust-src) missing=()
+  local rustup="${CARGO_HOME:-$HOME/.cargo}/bin/rustup"
+  case "$(uname -m)" in
+    x86_64) target=x86_64-unknown-linux-gnu ;;
+    aarch64) target=aarch64-unknown-linux-gnu ;;
+    *)
+      warn "bootstrap.sh names no rustup build for $(uname -m)"
+      return 1
+      ;;
+  esac
+  out="$(mktemp)"
+
+  if [[ ! -x "$rustup" ]]; then
+    if command -v rustup >/dev/null 2>&1 || command -v cargo >/dev/null 2>&1; then
+      log "This server has a Rust of its own, $(command -v rustup || command -v cargo), which is left as it is"
+      rm -f "$out"
+      return 0
+    fi
+    log "Installing Rust (rustup $rustup_version and the stable toolchain)"
+    tmp="$(mktemp -d)" || return 1
+    if ! {
+      fetch_release rust-lang/rustup "$rustup_version" "$target/rustup-init" "$tmp/rustup-init" &&
+        chmod +x "$tmp/rustup-init" &&
+        "$tmp/rustup-init" -y --no-modify-path --profile minimal --default-toolchain stable >"$out" 2>&1
+    }; then
+      rm -rf "$tmp"
+      if [[ -s "$out" ]]; then
+        warn "rustup-init did not install Rust. What it said is in $out"
+      else
+        rm -f "$out"
+      fi
+      return 1
+    fi
+    rm -rf "$tmp"
+  fi
+
+  have="$("$rustup" component list --installed 2>>"$out" || true)"
+  for c in "${components[@]}"; do
+    grep -q "^$c" <<<"$have" || missing+=("$c")
+  done
+  if [[ ${#missing[@]} -gt 0 ]]; then
+    log "Adding to Rust: ${missing[*]}"
+    if ! "$rustup" component add "${missing[@]}" >>"$out" 2>&1; then
+      warn "rustup did not add ${missing[*]}. What it said is in $out"
+      return 1
+    fi
+  fi
+  rm -f "$out"
+}
+
 install_language_servers_linux() {
   # On the Mac the language servers arrive the first time nvim is started:
   # mason-lspconfig installs what lsp.lua's ensure_installed lists, and
@@ -433,13 +561,18 @@ install_language_servers_linux() {
   # file saved on the server would no longer be formatted as the Mac formats
   # it. shellcheck is what bash-language-server reports findings with. Mason's
   # bin directory is on nvim's PATH and no shell's, so these are the editor's.
-  # Not here: clang-format, which is apt's, and goimports and rustfmt, which
-  # come with Go and Rust, and a server is given neither.
+  # goimports, which conform.lua formats Go with, joins them where there is a
+  # go: Mason builds it with one, as it builds gopls, and with none it could
+  # only fail. Not here: clang-format, which is apt's, and rustfmt, which is
+  # rustup's.
   #
   # Then what is still missing, because that is the only report worth having:
   # a second run installs only that.
   local tools="prettier stylua shfmt black shellcheck"
   local script out first left
+  if command -v go >/dev/null 2>&1; then
+    tools="$tools goimports"
+  fi
   script="$(mktemp)"
   out="$(mktemp)"
   cat >"$script" <<'LUA'
@@ -494,12 +627,12 @@ LUA
 
 install_linux() {
   # What a hosting server gets: zsh, tmux, git and Neovim, each set up as on
-  # the Mac, Neovim with its language servers and formatters. apt supplies
-  # everything but Neovim, Node and what Mason installs; the three functions
-  # above say where those come from and why. No Go and no Rust, so no gopls,
-  # rust-analyzer, goimports or rustfmt until a server is given one: lsp.lua
-  # says how each then arrives. No tmux plugins, and no git hooks. Debian and
-  # Ubuntu, because every package name and path below is theirs.
+  # the Mac, Neovim with its language servers and formatters, and Go and Rust
+  # for the two of those that need a toolchain and for writing either there.
+  # apt supplies everything but Neovim, Node, Go, Rust and what Mason
+  # installs; the functions above say where those come from and why. No tmux
+  # plugins, and no git hooks. Debian and Ubuntu, because every package name
+  # and path below is theirs.
   # tests/linux-server.sh runs this on a fresh one of each and checks what it
   # built; CI does that on every push.
   command -v apt-get >/dev/null 2>&1 ||
@@ -562,13 +695,18 @@ install_linux() {
       warn "Could not generate $lang (is it listed in /etc/locale.gen?)"
   fi
 
-  # Not fatal where either fails. The rest of this is worth having without
-  # it, .zshrc falls back to vi where there is no nvim, lsp.lua leaves the
-  # language servers out where there is no npm, and a second run tries again;
-  # but the run then ends in an error, below, not in OK.
-  local neovim=installed servers=installed
+  # Not fatal where any of these fails. The rest is worth having without it,
+  # .zshrc falls back to vi where there is no nvim, lsp.lua leaves the
+  # language servers out where there is no npm and gopls where there is no go,
+  # and a second run tries again; but the run then ends in an error, below,
+  # naming what is missing, not in OK. Go before the language servers, two of
+  # which Mason builds with it.
+  local neovim=installed missing=()
+  local servers="all of Neovim's language servers and formatters"
   install_neovim_linux || neovim=missing
-  install_node_linux || servers=missing
+  install_node_linux || missing+=("$servers")
+  install_go_linux || missing+=(Go)
+  install_rust_linux || missing+=(Rust)
 
   # Five packages, not the Mac's seven: wezterm and starship configure
   # programs that are not installed here. home is the formatters' settings,
@@ -586,7 +724,7 @@ install_linux() {
   # rest.
   if [[ $neovim == installed ]]; then
     prime_neovim_linux
-    [[ $servers == missing ]] || install_language_servers_linux || servers=missing
+    [[ " ${missing[*]} " == *" $servers "* ]] || install_language_servers_linux || missing+=("$servers")
   fi
 
   # The login shell of whoever ran this. Through as_root, because chsh run by
@@ -602,9 +740,14 @@ install_linux() {
 
   [[ $neovim == installed ]] ||
     die "zsh, tmux and git are set up, and Neovim is not: what failed is above. Run this again to retry it."
-  [[ $servers == installed ]] ||
-    die "zsh, tmux, git and Neovim are set up, and not all of Neovim's language servers and formatters: what failed is above. Run this again to retry it."
-  log "OK: zsh, tmux, git and Neovim are set up. Log in again, or run: exec zsh -l"
+  if [[ ${#missing[@]} -gt 0 ]]; then
+    local what="${missing[0]}" m
+    for m in "${missing[@]:1}"; do
+      what="$what, nor $m"
+    done
+    die "zsh, tmux, git and Neovim are set up, and not $what: what failed is above. Run this again to retry it."
+  fi
+  log "OK: zsh, tmux, git, Neovim, Go and Rust are set up. Log in again, or run: exec zsh -l"
 }
 
 post_checks() {

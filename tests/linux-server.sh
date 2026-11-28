@@ -2,15 +2,17 @@
 # What ./bootstrap.sh builds on a new Debian or Ubuntu server, checked on one.
 #
 # Not a test-*.sh suite, so tests/run.sh, the hooks and `make test` never run
-# it. It installs packages, a Neovim and a Node, generates a locale, changes a
-# login shell and, with --as-user, creates an account, which is only
-# acceptable on a machine that is thrown away afterwards: it refuses to start
-# anywhere but a container. It needs the network: apt's archive; GitHub for Neovim, the
-# tree-sitter CLI, every plugin and every parser's source; nodejs.org for
-# Node; and for each language server and formatter wherever Mason fetches it
-# from, which is npm's registry, GitHub or PyPI. CI runs it in one per release
-# and account (.github/workflows/ci.yml). By hand, from the repo root, with
-# any docker:
+# it. It installs packages, a Neovim, a Node, a Go and a Rust, generates a
+# locale, changes a login shell and, with --as-user, creates an account, which
+# is only acceptable on a machine that is thrown away afterwards: it refuses
+# to start anywhere but a container. It needs the network: apt's archive;
+# GitHub for Neovim, the tree-sitter CLI, every plugin and every parser's
+# source; nodejs.org for Node; go.dev for Go; static.rust-lang.org for rustup
+# and the toolchain it installs; and for each language server and formatter
+# wherever Mason fetches it from, which is npm's registry, GitHub, PyPI or,
+# for the two it builds with Go, Go's module proxy. CI runs it in one per
+# release and account (.github/workflows/ci.yml). By hand, from the repo root,
+# with any docker:
 #
 #   tar -cf - . | docker run -i --rm debian:13 bash -c \
 #     'mkdir /src && tar -xf - -C /src && bash /src/tests/linux-server.sh'
@@ -178,6 +180,8 @@ print -r -- "editor=$EDITOR visual=$VISUAL git=$(git var GIT_EDITOR)"
 print -r -- "vim_alias=${+aliases[vim]}"
 print -r -- "prompt=[$PROMPT]"
 print -r -- "locale_errors=$(locale 2>&1 | grep -c "Cannot set")"
+print -r -- "toolchains=$(command -v go) $(command -v cargo) $(command -v rustfmt)"
+print -r -- "path=$PATH"
 PROBE
 out="$(in_zsh "$TEST_TMP/probe.zsh" "$ssh_conn")"
 [ "$(printf '%s\n' "$out" | head -n 1)" = started ] || printf '%s\n' "$out" | sed 's/^/    /'
@@ -196,6 +200,16 @@ assert "over ssh the prompt names the user and the host" contains "$out" "prompt
 assert "the locale .zshrc sets exists, so nothing warns about it" contains "$out" "locale_errors=0"
 assert "without ssh the prompt is the directory alone" \
   contains "$(in_zsh "$TEST_TMP/probe.zsh")" "prompt=[%1~ %# ]"
+# go is linked into /usr/local/bin. cargo and rustfmt are rustup's, in
+# ~/.cargo/bin, which is on no PATH until .zshrc sources ~/.cargo/env.
+assert "it finds go, and rustup's cargo and rustfmt" \
+  contains "$out" "toolchains=/usr/local/bin/go $HOME/.cargo/bin/cargo $HOME/.cargo/bin/rustfmt"
+# From here on the PATH is the one that zsh had. A login starts tmux and nvim
+# from it, and conform.lua finds rustfmt through it and no other way. Only if
+# one was read: without it everything below runs on the PATH this began with,
+# and what needs ~/.cargo/bin says so.
+login_path="$(printf '%s\n' "$out" | sed -n 's/^path=//p')"
+case ":$login_path:" in *:/usr/local/bin:*) export PATH="$login_path" ;; esac
 
 echo
 echo "== tmux =="
@@ -256,6 +270,7 @@ echo "== Neovim =="
 nvh() { timeout 120 nvim --headless "$@" 2>&1; }
 data="$HOME/.local/share/nvim"
 mason_packages="$data/mason/packages"
+mason_bin="$data/mason/bin"
 nvim_pin="$(sed -n 's/^  local nvim_version=\([0-9.]*\) .*/\1/p' "$repo/bootstrap.sh")"
 assert "nvim is the release bootstrap.sh names ($nvim_pin)" \
   [ "$(nvim --version | awk 'NR == 1 { print $2 }')" = "v$nvim_pin" ]
@@ -386,16 +401,21 @@ probe="$(in_pane "$HOME/loose/mod.lua" lua_ls)"
 assert "a Lua file under ~, in no project, opens at no prompt either" [ -n "$probe" ]
 assert "with lua_ls attached and nothing said" contains "$probe" "messages=[] highlighter=true clients=[lua_ls]"
 
-# Go and Rust have a language server on the Mac and none here, a server being
-# given neither toolchain. Both are still in lsp.lua's enable list, so what is
-# asked is that nvim leaves each unstarted without a word.
-printf 'package main\n\nfunc main() {}\n' >"$TEST_TMP/main.go"
-printf 'fn main() {}\n' >"$TEST_TMP/main.rs"
-probe="$(in_pane "$TEST_TMP/main.go")"
-assert "a Go file opens with nothing said and no language server, there being no Go" \
-  contains "$probe" "messages=[] highlighter=true clients=[]"
-probe="$(in_pane "$TEST_TMP/main.rs")"
-assert "and a Rust file likewise" contains "$probe" "messages=[] highlighter=true clients=[]"
+# Go and Rust, each with the toolchain bootstrap.sh installed. The Go file
+# alone in a folder, since lsp.lua roots gopls at a loose file's own folder;
+# the Rust file in a crate, rust-analyzer wanting a Cargo.toml above it. The
+# last section of this file takes both toolchains away and opens these again.
+# Each is a program that says "built", for go and cargo to build further on.
+mkdir -p "$HOME/loose/go" "$HOME/loose/crate/src"
+printf 'package main\n\nimport "fmt"\n\nfunc main() {\n\tfmt.Println("built")\n}\n' >"$HOME/loose/go/main.go"
+printf '[package]\nname = "crate"\nversion = "0.1.0"\nedition = "2021"\n' >"$HOME/loose/crate/Cargo.toml"
+printf 'fn main() {\n    println!("built");\n}\n' >"$HOME/loose/crate/src/main.rs"
+probe="$(in_pane "$HOME/loose/go/main.go" gopls)"
+assert "a Go file opens with gopls attached and nothing said" \
+  contains "$probe" "messages=[] highlighter=true clients=[gopls]"
+probe="$(in_pane "$HOME/loose/crate/src/main.rs" rust_analyzer)"
+assert "and a Rust file with rust-analyzer" \
+  contains "$probe" "messages=[] highlighter=true clients=[rust_analyzer]"
 cmp -s "$lock" "$lock_before" || diff "$lock_before" "$lock" | head -n 12 | sed 's/^/    /'
 assert "none of this changed lazy-lock.json" cmp -s "$lock" "$lock_before"
 
@@ -470,26 +490,60 @@ chmod +x "$TEST_TMP/own-node/node"
 out="$(PATH="$TEST_TMP/own-node:$PATH" nvh -c "$which_node" -c 'qa!')"
 assert "but a node already on PATH comes first" contains "$out" "NODE=$TEST_TMP/own-node/node "
 
+# Go is the release bootstrap.sh names, unpacked in /opt/go and linked into
+# /usr/local/bin, so any shell finds it and so does an nvim however started.
+go_pin="$(sed -n 's/^  local go_version=\([0-9.]*\) .*/\1/p' "$repo/bootstrap.sh")"
+assert "Go is the release bootstrap.sh names ($go_pin)" \
+  [ "$(go version 2>/dev/null | awk '{ print $3 }')" = "go$go_pin" ]
+assert "its files are root's as well" [ "$(stat -c %U:%G /opt/go/bin/go)" = root:root ]
+go_on_a_login_path() {
+  env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin sh -c 'command -v go && command -v gofmt' | paste -sd' ' -
+}
+assert "and any login finds go and gofmt, in /usr/local/bin" \
+  [ "$(go_on_a_login_path)" = "/usr/local/bin/go /usr/local/bin/gofmt" ]
+assert "go builds and runs a program" [ "$(cd "$HOME/loose/go" && go run main.go 2>/dev/null)" = built ]
+
+# Rust is rustup's, in the home of whoever ran bootstrap.sh: the rustup it
+# names, the stable toolchain, and the four components the Mac has besides.
+# Not rust-docs, which the default profile would have brought.
+rustup_pin="$(sed -n 's/^  local rustup_version=\([0-9.]*\) .*/\1/p' "$repo/bootstrap.sh")"
+cargo_bin="$HOME/.cargo/bin"
+assert "rustup is the release bootstrap.sh names ($rustup_pin)" \
+  [ "$("$cargo_bin/rustup" --version 2>/dev/null | awk 'NR == 1 { print $2 }')" = "$rustup_pin" ]
+assert "it installed a toolchain: rustc and cargo run" \
+  quietly sh -c "'$cargo_bin/rustc' --version && '$cargo_bin/cargo' --version"
+assert "which is $me's own, in ~/.rustup" [ "$(stat -c %U "$HOME/.rustup/toolchains" 2>/dev/null)" = "$me" ]
+rust_parts=" $("$cargo_bin/rustup" component list --installed 2>/dev/null | paste -sd' ' -) "
+echo "    rustup has$rust_parts"
+for component in clippy rustfmt rust-analyzer rust-src; do
+  assert "the toolchain has $component" contains "$rust_parts" " $component"
+done
+refute "and not rust-docs" contains "$rust_parts" " rust-docs"
+# cargo links with a C compiler, and the gcc installed for the parsers is it.
+assert "cargo builds and runs a crate" \
+  [ "$(cd "$HOME/loose/crate" && "$cargo_bin/cargo" run -q 2>/dev/null)" = built ]
+
 # What lsp.lua asks Mason for on this machine, and whether Mason has each:
 # asked of mason-lspconfig, which is handed the list, and of Mason's registry.
-# Not clangd, of which Mason has no build for Linux on arm64, and not gopls
-# without a go to build it with: Mason reports a failed install at a prompt,
-# every time nvim starts.
+# gopls now, which Mason builds with the go above. Not clangd, of which Mason
+# has no build for Linux on arm64, and not gopls where there is no go to
+# build it with: Mason reports a failed install at a prompt, every time nvim
+# starts.
 mason_state='lua require("lazy").load({ plugins = { "nvim-lspconfig" } }) local reg = require("mason-registry") local of = require("mason-lspconfig").get_mappings().lspconfig_to_package local asked, absent = {}, {} for _, s in ipairs(require("mason-lspconfig.settings").current.ensure_installed) do asked[#asked + 1] = s if not (of[s] and reg.is_installed(of[s])) then absent[#absent + 1] = s end end io.stdout:write("ASKED=," .. table.concat(asked, ",") .. ",\nABSENT=[" .. table.concat(absent, ",") .. "]\n")'
 out="$(nvh -c "$mason_state" -c 'qa!')"
 asked="$(printf '%s\n' "$out" | sed -n 's/^ASKED=//p')"
 echo "    lsp.lua asks Mason for ${asked:-nothing it could be read from}"
 assert "lsp.lua asks Mason for language servers here" contains "$asked" ",ts_ls,"
+assert "gopls among them, there being a go" contains "$asked" ",gopls,"
 assert "and Mason has every one of them" contains "$out" "ABSENT=[]"
 refute "it is not asked for clangd" contains "$asked" ",clangd,"
-refute "nor for gopls, there being no go" contains "$asked" ",gopls,"
-mkdir "$TEST_TMP/go-bin"
-printf '#!/bin/sh\n' >"$TEST_TMP/go-bin/go"
-chmod +x "$TEST_TMP/go-bin/go"
-out="$(PATH="$TEST_TMP/go-bin:$PATH" nvh -c "$mason_state" -c 'qa!')"
+# The same question on a PATH with no go in it: nvim by its own path, and
+# /usr/local/bin, where go is, left out.
+out="$(PATH=/usr/sbin:/usr/bin:/sbin:/bin timeout 120 /opt/nvim/bin/nvim --headless -c "$mason_state" -c 'qa!' 2>&1)"
 asked="$(printf '%s\n' "$out" | sed -n 's/^ASKED=//p')"
-assert "with a go on PATH it is asked for gopls" contains "$asked" ",gopls,"
-refute "and still not for clangd" contains "$asked" ",clangd,"
+assert "where no go is on PATH it is still asked for the rest" contains "$asked" ",ts_ls,"
+refute "and not for gopls" contains "$asked" ",gopls,"
+refute "nor, still, for clangd" contains "$asked" ",clangd,"
 
 # Installed is not working. Each server is asked for something only a running
 # one can give, by the probe the Mac's suite uses for the web ones and by
@@ -525,20 +579,22 @@ assert "pyright attaches to a .py file" contains "$out" "DIAG_PY_ATTACHED=true"
 assert "...and flags a name nothing defines" contains "$out" "DIAG_PY_FOUND=true"
 assert "clangd, which is apt's, attaches to a .c file" contains "$out" "DIAG_C_ATTACHED=true"
 assert "...and flags an identifier nothing declares" contains "$out" "DIAG_C_FOUND=true"
+assert "gopls, which Mason built here, attaches to a .go file" contains "$out" "DIAG_GO_ATTACHED=true"
+assert "...and flags a function nothing defines" contains "$out" "DIAG_GO_FOUND=true"
+assert "rust-analyzer, which is rustup's, attaches to a .rs file in a crate" contains "$out" "DIAG_RUST_ATTACHED=true"
+assert "...and flags a string given to an i32" contains "$out" "DIAG_RUST_FOUND=true"
 assert "and through all of that nvim said nothing" contains "$out" "DIAG_MESSAGES=[]"
 
 # conform.lua names a formatter for each language, and where one is missing
 # it has the language server format instead, which does not lay a file out
-# the same way. So every formatter it names has to be here, bar the two that
-# are part of a toolchain a server is not given. Asked of conform itself: a
-# formatter added to conform.lua for the Mac and not to bootstrap.sh's Linux
-# half would be a third name in this list.
+# the same way. So every formatter it names has to be here. Asked of conform
+# itself: a formatter added to conform.lua for the Mac and not to
+# bootstrap.sh's Linux half would be a name in this list.
 out="$(nvh "$TEST_TMP/compose.yaml" \
   -c 'lua local c = require("conform") local seen, miss = {}, {} for _, list in pairs(c.formatters_by_ft) do for _, name in ipairs(list) do if not seen[name] then seen[name] = true if not c.get_formatter_info(name).available then miss[#miss + 1] = name end end end end table.sort(miss) io.stdout:write("UNAVAILABLE=[" .. table.concat(miss, ",") .. "]\n")' \
   -c 'qa!')"
-[ "$out" = "UNAVAILABLE=[goimports,rustfmt]" ] || printf '%s\n' "$out" | sed 's/^/    /'
-assert "every formatter conform.lua names is here, bar Go's and Rust's" \
-  [ "$out" = "UNAVAILABLE=[goimports,rustfmt]" ]
+[ "$out" = "UNAVAILABLE=[]" ] || printf '%s\n' "$out" | sed 's/^/    /'
+assert "every formatter conform.lua names is here" [ "$out" = "UNAVAILABLE=[]" ]
 
 # And a save, in a folder under ~, comes out as the Mac would leave it. Each
 # text is one only that formatter, told what the home package tells it, makes:
@@ -549,6 +605,9 @@ assert "every formatter conform.lua names is here, bar Go's and Rust's" \
 #   sh   shfmt with conform.lua's flags: two spaces, case arms indented.
 #   py   black's double quotes and spacing. Nothing else formats Python.
 #   c    ~/.clang-format's four spaces and not LLVM's two.
+#   go   goimports, which adds the import the file needs. gopls, in its
+#        place, formats as gofmt does and leaves the imports alone.
+#   rs   rustfmt's layout.
 saves_as() { # $1 = extension, $2 = what is written, $3 = what a save has to leave
   local f="$HOME/loose/save.$1"
   printf '%s' "$2" >"$f"
@@ -596,6 +655,27 @@ assert "a .c file as ~/.clang-format has it" saves_as c \
         return 0;
     }
     return 1;
+}
+'
+assert "a .go file as goimports does, with the import it needed" saves_as go \
+  'package main
+
+func main() {
+fmt.Println("hi")
+}
+' 'package main
+
+import "fmt"
+
+func main() {
+	fmt.Println("hi")
+}
+'
+assert "a .rs file as rustfmt lays it out" saves_as rs \
+  'fn main(){let x=1;println!("{}",x);}
+' 'fn main() {
+    let x = 1;
+    println!("{}", x);
 }
 '
 
@@ -652,37 +732,92 @@ refute "nor change the login shell again" grep -q 'Making zsh the login shell' "
 refute "nor download Neovim again" grep -q 'Installing Neovim [0-9]' "$log.2"
 refute "nor the tree-sitter CLI" grep -q 'Installing the tree-sitter CLI' "$log.2"
 refute "nor Node" grep -q 'Installing Node' "$log.2"
+refute "nor Go" grep -q 'Installing Go' "$log.2"
+refute "nor Rust, nor any part of it" grep -qE 'Installing Rust|Adding to Rust' "$log.2"
 assert "Mason had packages to install the first time" [ -n "$installed" ]
 assert "and installs none of them again" [ "$installed" = "$(receipts)" ]
 refute "and it warns about nothing" grep -q '^WARN:' "$log.2"
 
 echo
-echo "== where Node could not be installed =="
-# Last, because it changes the machine. The Node is taken away and bootstrap.sh
-# run with a curl that fails, which is a server that could not reach
-# nodejs.org: the run has to end in an error that says what is missing, having
-# set up the rest, and nvim has to start without language servers and without
-# a word, which is what lsp.lua's cond is for. Then a run with the network
-# back, which is the retry the error promises.
-as_root mv /opt/nvim-node /opt/nvim-node.away
+echo "== where a download could not be made =="
+# Last, because it changes the machine. bootstrap.sh is run with a curl that
+# fails, which is a server that could not reach the site a release comes
+# from. Each time the run has to end in an error that names what is missing,
+# having set up the rest, and nvim has to open a file without what is missing
+# and without a word. Then a run with the network back, which is the retry
+# the error promises.
 mkdir "$TEST_TMP/no-network"
 printf '#!/bin/sh\nexit 6\n' >"$TEST_TMP/no-network/curl"
 chmod +x "$TEST_TMP/no-network/curl"
+
+# First Go and Rust, as a first run that could reach neither leaves a server:
+# no go, so no gopls and no goimports from Mason either, and no ~/.cargo.
+# Both servers are still in lsp.lua's enable list, each with a plain command
+# for its cmd, and what is asked is that Neovim leaves a server whose command
+# is not there unstarted and says nothing.
+as_root mv /opt/go /opt/go.away
+mv "$HOME/.cargo" "$HOME/.cargo.away"
+mv "$HOME/.rustup" "$HOME/.rustup.away"
+rm -rf "$mason_packages/gopls" "$mason_packages/goimports" "$mason_bin/gopls" "$mason_bin/goimports"
+
+# A server that has a go or a Rust of its own keeps it and is given no other.
+# Asked now, with bootstrap.sh's own gone and something else of that name
+# first on PATH. With the network there, so that a download would succeed
+# and show.
+mkdir "$TEST_TMP/own"
+printf '#!/bin/sh\n' >"$TEST_TMP/own/go"
+printf '#!/bin/sh\n' >"$TEST_TMP/own/cargo"
+chmod +x "$TEST_TMP/own/go" "$TEST_TMP/own/cargo"
+said="$(PATH="$TEST_TMP/own:$PATH" boot install_go_linux 2>&1)"
+assert "where there is a go already, bootstrap.sh says it is leaving that one" \
+  contains "$said" "a go of its own, $TEST_TMP/own/go"
+refute "and installs none in /opt/go" exists /opt/go
+said="$(PATH="$TEST_TMP/own:$PATH" boot install_rust_linux 2>&1)"
+assert "where there is a cargo already, it says the same of Rust" \
+  contains "$said" "a Rust of its own, $TEST_TMP/own/cargo"
+refute "and makes no ~/.cargo" exists "$HOME/.cargo"
+
 PATH="$TEST_TMP/no-network:$PATH" "$repo/bootstrap.sh" >"$log.3" 2>&1
 rc=$?
-assert "bootstrap.sh ends in an error" [ "$rc" -ne 0 ]
-assert "having said that Node could not be downloaded" grep -q '^WARN: Could not download node-' "$log.3"
-assert "and that the language servers are what is missing" \
-  grep -q "^ERROR: .*not all of Neovim's language servers" "$log.3"
+assert "with no Go and no Rust to download, bootstrap.sh ends in an error" [ "$rc" -ne 0 ]
+assert "having said that Go could not be downloaded" grep -q '^WARN: Could not download go[0-9]' "$log.3"
+assert "nor rustup" grep -q '^WARN: Could not download .*rustup-init' "$log.3"
+grep '^ERROR:' "$log.3" | sed 's/^/    /'
+assert "and that those two are what is missing, and nothing else" \
+  grep -q '^ERROR: zsh, tmux, git and Neovim are set up, and not Go, nor Rust:' "$log.3"
+probe="$(in_pane "$HOME/loose/go/main.go")"
+assert "a Go file then opens with nothing said and no language server" \
+  contains "$probe" "messages=[] highlighter=true clients=[]"
+probe="$(in_pane "$HOME/loose/crate/src/main.rs")"
+assert "and so does a Rust file" contains "$probe" "messages=[] highlighter=true clients=[]"
+
+# Then Node as well: nvim has to start without language servers at all, which
+# is what lsp.lua's cond is for.
+as_root mv /opt/nvim-node /opt/nvim-node.away
+PATH="$TEST_TMP/no-network:$PATH" "$repo/bootstrap.sh" >"$log.4" 2>&1
+rc=$?
+assert "with no Node either, it ends in an error again" [ "$rc" -ne 0 ]
+assert "having said that Node could not be downloaded" grep -q '^WARN: Could not download node-' "$log.4"
+grep '^ERROR:' "$log.4" | sed 's/^/    /'
+assert "and that the language servers are missing with the other two" \
+  grep -q "^ERROR: .*not all of Neovim's language servers and formatters, nor Go, nor Rust:" "$log.4"
 out="$(nvh "$TEST_TMP/compose.yaml" -c "$lsp_state" -c 'qa!')"
 [ "$out" = "LSP=out" ] || printf '%s\n' "$out" | sed 's/^/    /'
 assert "nvim then opens a YAML file without the language-server plugin, and says nothing" [ "$out" = "LSP=out" ]
-"$repo/bootstrap.sh" >"$log.4" 2>&1
+
+"$repo/bootstrap.sh" >"$log.5" 2>&1
 rc=$?
-[ "$rc" -eq 0 ] || tail -n 40 "$log.4"
+[ "$rc" -eq 0 ] || tail -n 40 "$log.5"
 assert "run again with the network back, it exits 0" [ "$rc" -eq 0 ]
 out="$(nvh "$TEST_TMP/compose.yaml" -c "$lsp_state" -c 'qa!')"
 assert "and the language-server plugin is back" [ "$out" = "LSP=loaded" ]
+assert "Go is back, at the release bootstrap.sh names" \
+  [ "$(go version 2>/dev/null | awk '{ print $3 }')" = "go$go_pin" ]
+rust_parts=" $("$cargo_bin/rustup" component list --installed 2>/dev/null | paste -sd' ' -) "
+assert "Rust is back, with rust-analyzer" contains "$rust_parts" " rust-analyzer"
+out="$(nvh -c "$mason_state" -c 'qa!')"
+assert "and Mason is asked for gopls again" contains "$(printf '%s\n' "$out" | sed -n 's/^ASKED=//p')" ",gopls,"
+assert "and has it, with everything else it is asked for" contains "$out" "ABSENT=[]"
 cmp -s "$lock" "$lock_before" || diff "$lock_before" "$lock" | head -n 12 | sed 's/^/    /'
 assert "lazy-lock.json is as it was through that too" cmp -s "$lock" "$lock_before"
 

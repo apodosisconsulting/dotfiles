@@ -12,8 +12,13 @@
 --   mod.lua      lua_ls   a global nothing defines
 --   main.py      pyright  a name nothing defines
 --   main.c       clangd   an identifier nothing declares
+--   main.go      gopls    a function nothing defines
+--   src/main.rs  rust-analyzer  a string given to an i32, which it reports
+--                         itself, before cargo has checked anything
 -- The folder has a .luarc.json, so lua_ls has a root: for a Lua file with no
--- root it attaches and reports nothing, on the Mac as on a server.
+-- root it attaches and reports nothing, on the Mac as on a server. It has a
+-- Cargo.toml for rust-analyzer, which makes it a crate with src/main.rs in
+-- it, and no go.mod: lsp.lua roots gopls at a loose file's own folder.
 --
 -- A finding that has not come is asked for again every five seconds, by adding
 -- an empty line to the buffer as typing would. That is for pyright. As it
@@ -58,6 +63,11 @@ vim.api.nvim_create_autocmd("VimLeave", {
 })
 
 vim.fn.writefile({ "{}" }, base .. "/.luarc.json")
+vim.fn.writefile(
+    { "[package]", 'name = "probe"', 'version = "0.1.0"', 'edition = "2021"' },
+    base .. "/Cargo.toml"
+)
+vim.fn.mkdir(base .. "/src", "p")
 
 -- The file, its lines, the server, and what its finding has to say.
 local cases = {
@@ -67,6 +77,20 @@ local cases = {
     { "LUA", "mod.lua", { "return not_defined_anywhere" }, "lua_ls", "not_defined_anywhere" },
     { "PY", "main.py", { "print(not_defined_anywhere)" }, "pyright", "not_defined_anywhere" },
     { "C", "main.c", { "int main(void) { return not_declared; }" }, "clangd", "not_declared" },
+    {
+        "GO",
+        "main.go",
+        { "package main", "", "func main() { notDefined() }" },
+        "gopls",
+        "notDefined",
+    },
+    {
+        "RUST",
+        "src/main.rs",
+        { "fn main() {", '    let _x: i32 = "a";', "}" },
+        "rust_analyzer",
+        "expected i32",
+    },
 }
 
 for _, case in ipairs(cases) do

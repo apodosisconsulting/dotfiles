@@ -137,21 +137,23 @@ return {
         -- with this off, it did not. Off also skips the config overrides
         -- mason-lspconfig ships for some servers, none of them one used here.
         --
-        -- Off the Mac, Mason is not asked for two of them. What it cannot
-        -- install it reports at a press-ENTER prompt, every time nvim starts
+        -- Off the Mac, Mason is not asked for what it cannot install there.
+        -- That it reports at a press-ENTER prompt, every time nvim starts
         -- (measured on a Debian 13 server on arm64, with node and no go):
         --   clangd, because Mason has no build of it for Linux on arm64
         --     ("The current platform is unsupported"). bootstrap.sh's Linux
         --     half installs apt's on either processor, and that is the
         --     clangd nvim finds on PATH.
-        --   gopls, unless there is a go: Mason builds it with `go install`,
-        --     and bootstrap.sh gives a server no Go. Putting Go on one is
-        --     all it takes, and the next nvim installs gopls.
+        --   gopls, where there is no go: Mason builds it with `go install`.
+        --     bootstrap.sh's Linux half installs a Go and then has Mason
+        --     build gopls, so this is for the server where that download
+        --     failed, until the script is run again.
         -- Both stay in the enable list, and so does rust_analyzer where there
         -- is no rustup: each has a plain command for its cmd, and Neovim
         -- leaves a server whose command is not there unstarted and says
         -- nothing. tests/linux-server.sh opens a Go, a Rust and a C file on a
-        -- new server, and asks for this list with a go on PATH and without;
+        -- new server, takes Go and Rust away and opens the two again, and
+        -- asks for this list with a go on PATH and without;
         -- tests/test-nvim.sh asks for it on the Mac with no go.
         local function mason_can_install(servers)
             if vim.fn.has("mac") == 1 then

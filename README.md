@@ -42,7 +42,7 @@ git never sees. A ~/.gitconfig wins over the repo's git config key by key, and
 
 On a new Debian or Ubuntu server the same script does a smaller job: zsh with
 its plugins and fzf, tmux, git and Neovim with its language servers, each
-configured as it is on the Mac. As root:
+configured as it is on the Mac, and Go and Rust. As root:
 
 ```sh
 apt-get update && apt-get install -y git
@@ -55,24 +55,29 @@ line as it is. Log in again afterwards: zsh is now the login shell.
 Neovim is the Mac's: the same plugins at the commits `lazy-lock.json` pins, the
 same treesitter parsers, and the language servers and formatters in the table
 under Languages, all installed before the script ends, so the first `nvim`
-opens a file with its language server attached. Go and Rust are the exception.
-A server is given neither, so it has no gopls, rust-analyzer, goimports or
-rustfmt, and Neovim opens their files without them and without complaint; on
-a server that has a `go`, the next `nvim` installs gopls. Over ssh a yank in
-Neovim is sent to the terminal's clipboard by OSC 52: by tmux when Neovim is in
-a pane, by Neovim itself when it is not.
+opens a file with its language server attached. Go and Rust included: the
+script installs both toolchains, for gopls, goimports, rust-analyzer and
+rustfmt, and for writing either on the server. Over ssh a yank in Neovim is
+sent to the terminal's clipboard by OSC 52: by tmux when Neovim is in a pane,
+by Neovim itself when it is not.
 
-apt's Neovim is too old for this config on every release, and on most its Node
-is one that Node's own project no longer supports, so Neovim, the tree-sitter
-CLI and Node are downloaded from their own projects, at the versions
-`bootstrap.sh` names, and used only if their sha256 is the one written there.
-Node is unpacked into /opt/nvim-node and put on no PATH but Neovim's: it is
-there for the editor's language servers, and whatever node a site on the server
-runs on stays the one it runs on. Mason installs the servers and formatters,
-bar clangd and clang-format, which are apt's. The parsers are compiled on the
+apt's Neovim is too old for this config on every release, on most its Node is
+one that Node's own project no longer supports, and its Go is as old as the
+release. So Neovim, the tree-sitter CLI, Node, Go and rustup are downloaded
+from their own projects, at the versions `bootstrap.sh` names, and used only
+if their sha256 is the one written there. Node is unpacked into /opt/nvim-node
+and put on no PATH but Neovim's: it is there for the editor's language
+servers, and whatever node a site on the server runs on stays the one it runs
+on. Go is unpacked into /opt/go, with `go` and `gofmt` linked into
+/usr/local/bin; a server that already has a `go` keeps its own and is given no
+other. Rust is rustup's, in the home directory of whoever ran the script, as
+on the Mac: the stable toolchain of the day, with clippy, rustfmt,
+rust-analyzer and the standard library's source. Mason installs the servers
+and formatters, bar clangd and clang-format, which are apt's, and
+rust-analyzer and rustfmt, which are rustup's. The parsers are compiled on the
 server, which is why it also gets gcc and make. On Debian 12 the tree-sitter
 CLI is an older release, because the current one needs a newer C library than
-Debian 12 has. All of it comes to something under two gigabytes of disk.
+Debian 12 has. All of it comes to something over three gigabytes of disk.
 
 No tmux plugins and so no saved sessions. Over ssh the prompt names the user
 and the host. `tests/linux-server.sh` runs the script on a fresh container of
